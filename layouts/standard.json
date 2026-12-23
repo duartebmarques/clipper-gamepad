@@ -1,0 +1,11 @@
+{
+ "w": "ls_up", "a": "ls_left", "s": "ls_down", "d": "ls_right",
+ "i": "rs_up", "j": "rs_left", "k": "rs_down", "l": "rs_right",
+ "capslock": "lt", "semicolon": "rt",
+ "space": "a", "enter": "a", "backspace": "b",
+ "r": "y", "f": "x", "c": "b",
+ "q": "lb", "o": "rb", "x": "ls_click", "m": "rs_click",
+ "tab": "back", "esc": "start", "lwin": "guide",
+ "rshift": "dpad_up", "ralt": "dpad_left", "menu": "dpad_down", "rctrl": "dpad_right",
+ "lalt": "keys:lctrl+2"
+}

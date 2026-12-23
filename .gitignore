@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+dist/
+decky/node_modules/
+decky/out/
+decky/py_modules/
+decky/dist/
+decky/preview/out/

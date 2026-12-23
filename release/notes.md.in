@@ -1,0 +1,81 @@
+# Clipper Gamepad @VERSION@
+
+Analog gamepad mode for the Corsair Clipper Pro Mini 60 HE, for Linux and Steam Deck. One press puts two analog gamepad
+layouts, **Standard** and **Racing**, on two profiles of the keyboard (an Xbox-style controller whose triggers and sticks
+follow how far a key is pressed). On those two profiles only the gamepad keys do anything; **every other profile still
+types as before** (only the keyboard's own Game Mode changes, see below). Switch with Fn+Q to Fn+T, with no program running. Windows is not supported yet. Free (MIT licence),
+no network, not affiliated with Corsair.
+
+Tested on one keyboard and one firmware only (Clipper Pro Mini 60 HE, firmware 2.0.70, USB 1b1c:2b31). See "What was tested".
+
+## Added
+
+- Steam Deck plugin: press **Set up the gamepad profiles**. **Change** picks other profiles, **Use Corsair Web Hub**
+  switches gamepad mode off for Corsair's Web Hub page, and **Put the keyboard back as it was** undoes everything.
+- Linux command line: `python3 gamepad.py setup` (or `setup --standard N --racing M|none`), `webhub`, and `reset` to undo.
+  `status` shows where things are.
+- The layouts go on the first two of profiles 2 to 5 that have none of your own key settings (lighting does not count).
+  Backups are made automatically, and an interrupted run is finished or undone by running the command again.
+- The setup also switches off two settings of the keyboard's own Game Mode (Fn+G; not Steam's Gaming Mode): its own press
+  depth (actuation) and its Rapid Trigger, because with them on the gamepad profiles respond badly. This counts for every
+  profile (on typing profiles expected, not checked). Putting the keyboard back restores them. If you turn Rapid Trigger on again with Fn+Tab while the keyboard's own Game Mode is on, press the setup button (or run `setup`) again. With that Game Mode off the setup does not change Rapid Trigger: press Fn+Tab to switch it off. Set up with an earlier version? Run the setup again.
+- Racing is Standard with W and S as throttle and brake instead of left stick up and down. Both have the d-pad on right
+  Shift, right Alt, Menu and right Ctrl, Guide on the left Win key, and left Alt sends Ctrl+2 for Steam's Quick Access
+  menu (not yet tested in Steam).
+
+## What was tested
+
+Device test status (22 December 2026, one keyboard): with gamepad mode on, a plain profile typed T, G, B and 1, and
+profiles 1, 2 and 5 (with a typing setup from an earlier test version) still type; the Fn keys switch profiles. The
+author reports that the d-pad keys work in a game (not a recorded run). Corsair's Web Hub worked with gamepad mode off, and the way back
+from the command line worked. After `setup` (run from the command line), Caps Lock and ; act as analog triggers, Q, O,
+X and M as bumpers and stick clicks, and left Alt sent Ctrl and 2. In one recorded run Z, T and E sent nothing on the
+Standard profile.
+
+23 December 2026, the keyboard's own Game Mode (Fn+G): with its press-depth setting on, the gamepad layouts responded
+badly, with it off they worked; with Rapid Trigger on, releasing an analog key jumped straight to off. `setup` from the
+command line switched both settings off. Only the part of `reset` that restores these two settings was run on the
+keyboard, and it restored them; the whole `reset` was not run.
+
+The sticks on the Xbox-style interface: the owner reports that they work and move smoothly (23 December, in use; no
+recording was made).
+
+Not yet seen: whether Steam opens Quick Access on left Alt; Guide; the buttons A, B, X, Y, Start and Select;
+`reset` on this build; and the panel inside Steam, including its Web Hub button and the way
+back from it.
+
+An earlier test version ran on the keyboard on 13 December 2026, with typing, analog values and Fn switching recorded,
+and the author played a racing game with it from the Steam panel.
+
+## Limits
+
+- Keep Rapid Trigger (Fn+Tab) off on a gamepad profile: with it on, releasing an analog key jumps straight to off.
+  The Tab key is lit while it is on (seen in the keyboard's own Game Mode).
+- With gamepad mode on, these were not checked: the Fn brightness and lighting keys, FlashTap and the other
+  firmware Fn functions, and right Shift as a plain Shift. The Fn media keys were seen working on a profile with a typing
+  setup from an earlier test version; not checked with this version.
+- Switching away from a gamepad profile with Fn+Q to Fn+T has not been checked on the keyboard yet.
+- Corsair's Web Hub does not find the keyboard while gamepad mode is on. Use the panel's **Use Corsair Web Hub** button, or
+  `python3 gamepad.py webhub`; then press the main button, or run `setup`, again. Changes made in Web Hub to a profile
+  are kept (tested only against a simulated keyboard); run the setup again after saving there.
+- With gamepad mode off, the two gamepad profiles are not meant to type; use one of your other profiles.
+- Do not run another program that talks to the keyboard during a write: two writes failed that way. Cut-off writes are
+  recorded and finished by running the setup again; that was tested only against a simulated keyboard.
+- `reset` without a backup makes a gamepad profile type again; its analog distances stay at 0.2 mm.
+- Use at your own risk: writing device configuration can always go wrong.
+
+Why it exists: the author wanted this keyboard to drive a racing game on a Steam Deck. The full account is in the README of
+the Linux download.
+
+## Downloads
+
+- `clipper-gamepad-decky-@VERSION@.zip`: for a Steam Deck with Decky Loader. Turn on Developer mode in Decky's settings, then install it from the ZIP. The zip holds its own README.
+- `clipper-gamepad-linux-@VERSION@.tar.gz`: for a Linux PC, a laptop, or a Steam Deck in Desktop Mode. It needs Python 3 and nothing else. If it reports `permission denied`, install the udev rule from the download (the README shows the two commands).
+
+Remove: press **Put the keyboard back as it was** (or run `reset`), then remove the plugin or delete the unpacked folder. Backups stay in `~/.local/share/clipper-gamepad/` until you delete that folder.
+
+Report problems, and results from other keyboards or firmware versions, on the Issues page of the repository.
+
+## Check the download
+
+Put `SHA256SUMS` in the same folder as the downloads, then run `sha256sum -c SHA256SUMS`. Each file must report `OK` (other languages may use another word). `FAILED` means a damaged download: get it again.

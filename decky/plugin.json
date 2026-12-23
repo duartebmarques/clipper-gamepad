@@ -1,0 +1,11 @@
+{
+  "name": "Clipper Gamepad",
+  "author": "Clipper Gamepad project",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": ["keyboard", "gamepad", "controller"],
+    "description": "Analog gamepad mode and layouts for the Corsair Clipper Pro Mini 60 HE keyboard.",
+    "image": ""
+  }
+}

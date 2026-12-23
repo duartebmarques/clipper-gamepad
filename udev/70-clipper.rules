@@ -1,0 +1,6 @@
+# Clipper gamepad: lets the logged-in user open the Corsair Clipper Pro Mini 60 HE's hidraw nodes
+# (1b1c:2b31 keyboard mode, 1b1c:2b53 gamepad mode). Install:
+#   sudo cp udev/70-clipper.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload && sudo udevadm trigger
+# then replug the keyboard.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1b1c", ATTRS{idProduct}=="2b31|2b53", TAG+="uaccess"

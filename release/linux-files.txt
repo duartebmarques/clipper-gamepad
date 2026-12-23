@@ -1,0 +1,10 @@
+# source=dest: what the Linux command-line archive holds (paths relative to the repo; dest relative to the archive folder).
+# A dest ending in "/" keeps each matched file's name. Flat on purpose: gamepad.py finds layouts/ beside itself.
+tools/gamepad.py=gamepad.py
+tools/bragi_proto.py=bragi_proto.py
+tools/osplat.py=osplat.py
+tools/osplat_linux.py=osplat_linux.py
+layouts/*.json=layouts/
+udev/70-clipper.rules=udev/70-clipper.rules
+README.md=README.md
+LICENSE=LICENSE

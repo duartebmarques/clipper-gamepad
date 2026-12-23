@@ -218,7 +218,7 @@ export function showControls(s: Status | undefined, job: Job | null): boolean {
 }
 
 /** Change and the sentence under the status line: in every state the keyboard can be set up from, also after the setup (the
- *  owner: "option to manually change if user doesn't like the idea"): Change, then the button, moves the layouts. Also
+ *  option to change by hand): Change, then the button, moves the layouts. Also
  *  while a job runs (Change is disabled then), so that the picture below does not jump. */
 export function showDestination(s: Status | undefined, job: Job | null): boolean {
   return showControls(s, job) && !!s?.proposal && !!s?.setup;

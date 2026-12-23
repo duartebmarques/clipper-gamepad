@@ -23,7 +23,7 @@ class FakeKb:
         self.active = active
 
     pad = None                  # property 0x011a: not read
-    physical = 2                # property 0x0041: 2 = ISO, as the owner's keyboard
+    physical = 2                # property 0x0041: 2 = ISO
 
     def use_cache(self):
         pass
@@ -158,8 +158,10 @@ class Status(Base):
         self.assertFalse(r["ok"])
         self.assertEqual(r["message"], main.MSG_IO)              # no OSError/Errno text (Q5)
 
-    def test_session_start_failure_is_busy(self):
+    def test_session_start_failure(self):
         class Taken:                       # the real Session; the session start gets no reply of ours
+            foreign = 0                    # packets seen of another program
+
             def start(self):
                 raise RuntimeError("session start failed: b'\\x00\\x01'")
 
@@ -170,9 +172,12 @@ class Status(Base):
                 pass
         with mock.patch.object(gamepad, "usb_pid", return_value=gamepad.PID_NORMAL), \
              mock.patch.object(gamepad.bp, "Kb", Taken), mock.patch.object(gamepad, "Session", REAL_SESSION):
-            r = run(self.plugin.status(True))
-        self.assertFalse(r["ok"])
-        self.assertEqual(r["message"], main.MSG_SESSION)          # no raw bytes (Q6)
+            for foreign, said in ((1, main.MSG_SESSION),
+                                  (0, "The keyboard does not answer. Replug it, then try again.")):   # F4: none is blamed
+                Taken.foreign = foreign
+                r = run(self.plugin.status(True))
+                self.assertFalse(r["ok"])
+                self.assertEqual(r["message"], said)              # no raw bytes (Q6)
 
     def test_backup_date_of_first_backup(self):
         d = os.path.join(main.store(), "backup-x")
@@ -229,8 +234,11 @@ class Mode(Base):
             kb.pad = 1                              # as an earlier version set it
             self.assertEqual(run(self.plugin.set_mode(True)), {"ok": True, "message": main.MSG_PAD_ON})
             m.assert_called_once_with(1)
-            m.return_value = "FAIL pid=2b53 mode=gamepad"           # its value was not read back
-            self.assertEqual(run(self.plugin.set_mode(True)), {"ok": False, "message": main.MSG_PAD_UNSURE})
+            m.return_value = "FAIL pid=2b53 mode=gamepad"           # its value was not read back, now it reads 1
+            self.assertEqual(run(self.plugin.set_mode(True)), {"ok": False, "message": main.MSG_PAD_SILENT})
+            kb.pad = None
+            with mock.patch.object(gamepad.time, "sleep"):
+                self.assertEqual(run(self.plugin.set_mode(True)), {"ok": False, "message": main.MSG_PAD_UNSURE})
 
     def test_web_hub(self):
         self.assertIn("Fn+Q to Fn+T", main.MSG_WEB_HUB)              # how to type on a layout profile meanwhile
@@ -248,9 +256,78 @@ class Mode(Base):
                 self.assertEqual(run(self.plugin.web_hub()), {"ok": False, "message": main.MSG_WEB_HUB_FAILED})
                 m.side_effect = gamepad.Busy("the keyboard is busy with another program; try again")
                 r = run(self.plugin.web_hub())
-                self.assertEqual((r["ok"], r["message"]), (False, main.MSG_SESSION + " " + main.NOT_SWITCHED))
+                self.assertEqual((r["ok"], r["message"]), (False, main.MSG_SESSION + " " + main.MSG_WEB_HUB_FAILED))
         with mock.patch.object(gamepad, "usb_pid", return_value=None):
             self.assertEqual(run(self.plugin.web_hub()), {"ok": False, "message": main.MSG_ABSENT})
+
+    def failing_switch(self, error, before, after, value, on=None):
+        """The panel's reply when the switch raises error: USB id before and after it, property 0x011a as read then
+        (an exception: not readable). on None: the Web Hub button."""
+        pid = [before]
+
+        def cmd(*_a):
+            pid[0] = after
+            raise error
+
+        def read(tries=1):
+            if isinstance(value, Exception):
+                raise value
+            return value
+        with mock.patch.object(gamepad, "usb_pid", lambda: pid[0]), mock.patch.object(gamepad, "wait_for"), \
+             mock.patch.object(gamepad, "cmd_webhub", cmd), mock.patch.object(gamepad, "cmd_onoff", cmd), \
+             mock.patch.object(gamepad, "read_pad_value", read), \
+             mock.patch.object(gamepad, "Session", lambda: FakeSession(FakeKb())):
+            return run(self.plugin.web_hub() if on is None else self.plugin.set_mode(on))
+
+    def test_a_failed_switch_says_what_the_keyboard_is_in(self):
+        pad, normal = gamepad.PID_PAD, gamepad.PID_NORMAL
+        busy, io = gamepad.Busy(gamepad.BUSY), RuntimeError("no reply")
+        session, no_io = main.MSG_SESSION + " ", main.MSG_IO + " "
+        still_on = "Gamepad mode is still on, so Web Hub does not find the keyboard. Try again."
+        unsure = "Whether Gamepad mode is off could not be confirmed. Try again."
+        for name, args, ok, said in (
+                ("hub, before the switch", (busy, pad, pad, busy), False, session + still_on),
+                ("hub, before the switch, no reply", (io, pad, pad, 9), False, no_io + still_on),
+                ("hub, after it landed", (io, pad, normal, 0), True, main.MSG_WEB_HUB),
+                ("hub, after it, busy", (busy, pad, normal, busy), False, session + unsure),
+                ("hub, after it, no answer", (io, pad, normal, None), False, no_io + unsure),
+                ("hub, keyboard gone", (io, pad, None, None), False, main.MSG_GONE),
+                ("hub, no answer at all", (gamepad.NoAnswer(gamepad.NO_ANSWER), pad, pad, busy), False, "The keyboard does "
+                 "not answer. Replug it, then try again. Gamepad mode is still on, so Web Hub does not find the keyboard."),
+                ("hub, value 2 kept", (io, normal, normal, 2), False, no_io + still_on),
+                ("off, before the switch", (busy, pad, pad, busy, False), False,
+                 session + "Gamepad mode did not switch off; it is still on. Try again."),
+                ("off, after it landed", (io, pad, normal, busy, False), True, main.MSG_PAD_OFF),
+                ("on, before the switch", (busy, normal, normal, busy, True), False,
+                 session + "Gamepad mode did not switch on; it is off. Try again."),
+                ("on, after it landed", (io, normal, pad, 9, True), True, main.MSG_PAD_ON),
+                ("on, after it, unread", (io, normal, pad, busy, True), False, no_io + main.MSG_PAD_UNSURE),
+                ("on, keyboard gone", (io, normal, None, None, True), False, main.MSG_GONE)):
+            with self.subTest(name):
+                self.assertEqual(self.failing_switch(*args), {"ok": ok, "message": said})
+
+    def test_a_switch_that_lost_its_reply_is_waited_for(self):
+        """The SET landed but its reply did not arrive: the keyboard still shows the old USB id for a moment."""
+        pid = [gamepad.PID_PAD]
+
+        def reconnects(want, timeout=20):
+            pid[0] = want
+            return True
+        with mock.patch.object(gamepad, "usb_pid", lambda: pid[0]), \
+             mock.patch.object(gamepad, "wait_for", reconnects), \
+             mock.patch.object(gamepad, "cmd_webhub", side_effect=RuntimeError("SET 0x11a=0: no reply")), \
+             mock.patch.object(gamepad, "read_pad_value", lambda tries=1: 0):
+            self.assertEqual(run(self.plugin.web_hub()), {"ok": True, "message": main.MSG_WEB_HUB})
+
+    def test_web_hub_read_back_fails_after_the_switch(self):
+        """The tool's own command: the switch landed, its read-back finds no answer and calls it a failure."""
+        for later, want in ((0, {"ok": True, "message": main.MSG_WEB_HUB}),
+                            (None, {"ok": False, "message": "Whether Gamepad mode is off could not be confirmed. Try "
+                                                            "again."})):
+            value = [9, None, later]
+            with mock.patch.object(gamepad, "read_pad_value", lambda tries=1: value.pop(0)), \
+                 mock.patch.object(gamepad, "set_mode", return_value=True):
+                self.assertEqual(run(self.plugin.web_hub()), want)
 
     def test_already(self):
         with mock.patch.object(gamepad, "cmd_onoff") as m:
@@ -266,7 +343,7 @@ class Mode(Base):
         self.assertEqual(r["message"], main.MSG_GONE)
         with mock.patch.object(gamepad, "cmd_onoff", return_value="FAIL pid=2b31 mode=normal"):
             r = run(self.plugin.set_mode(True))
-        self.assertEqual(r["message"], "The keyboard did not switch; it is still in normal mode. Try again.")
+        self.assertEqual(r["message"], "Gamepad mode did not switch on; it is off. Try again.")
 
     def test_bad_arg(self):
         for bad in ("yes", 1, None):
@@ -347,7 +424,7 @@ class Writes(Base):
         self.assertEqual(r, {"ok": True, "message": "racing applied to profile 2 (28 keys). "
                                                     "Switch the keyboard to profile 2 (Fn+W) to use it."})
 
-    def test_apply_landed_but_cycle_failed_is_recorded(self):   # reviewer low finding
+    def test_apply_landed_but_cycle_failed_is_recorded(self):   # a review finding
         run(self.plugin.status(True))
         with mock.patch.object(gamepad, "set_mode", return_value=False), \
              mock.patch.object(gamepad, "cmd_apply", lambda *a: gamepad.cycle_if_pad(True, "layout racing.json")), \
@@ -403,7 +480,8 @@ class Writes(Base):
         with mock.patch.object(gamepad, "cmd_backup", side_effect=OSError(5, "Input/output error")):
             self.assertEqual(run(self.plugin.backup(2))["message"], main.MSG_IO + " " + main.NOT_SAVED)
         with mock.patch.object(gamepad, "cmd_onoff", side_effect=gamepad.Busy(gamepad.BUSY)):
-            self.assertEqual(run(self.plugin.set_mode(True))["message"], main.MSG_SESSION + " Gamepad mode was not switched.")
+            self.assertEqual(run(self.plugin.set_mode(True))["message"], main.MSG_SESSION + " Gamepad mode did not switch "
+                                                                         "on; it is off. Try again.")
 
     def test_backup_before_says_which_backup_restore_uses(self):    # W5
         def backup(name, files):
@@ -552,7 +630,7 @@ class Typing(Base):
                              "another program is using the keyboard. Profile 3 was not reached. Close it, then press "
                              "the same button again to finish. Then turn Gamepad mode off and on."})
 
-    def test_backup_path_with_semicolon_is_not_cut(self):     # backend-review-fixes L3: `[^;]*` cut here
+    def test_backup_path_with_semicolon_is_not_cut(self):     # L3 of an earlier review: `[^;]*` cut here
         r, _m = self.typing("OK " + part(1).replace("backup-1-p1", "my; backups/b-p1")
                             .replace("readback verified", "already so: nothing written") + "; " + part(3))
         self.assertEqual(r["message"], "Profile 3 now types; 1 already did.")
@@ -560,7 +638,7 @@ class Typing(Base):
 
 class JobLock(Base):
     def test_cancelled_call_keeps_the_lock_until_the_thread_ends(self):
-        # backend-review-fixes L3: the panel closing (or Decky unloading) cancels the awaiting call; the
+        # L3 of an earlier review: the panel closing (or Decky unloading) cancels the awaiting call; the
         # worker thread still writes, so a second job must stay out until that thread has finished.
         started, release = threading.Event(), threading.Event()
 
@@ -589,7 +667,7 @@ class JobLock(Base):
 
 
 class TypingOnFakeKeyboard(unittest.TestCase):
-    """The real cmd_typing and status on tools/test_gamepad's FileDevice (the developer's dump: 5 plain
+    """The real cmd_typing and status on tools/test_gamepad's FileDevice (a keyboard dump: 5 plain
     profiles): the panel texts follow the tool's real output, and the words follow the writes."""
     def setUp(self):
         sys.path.insert(0, os.path.join(os.path.dirname(DECKY), "tools"))
@@ -772,7 +850,7 @@ class PanelOnFaultyKeyboard(tf.FaultBase):
         self.assertEqual([i["blocked"] for i in self.status()["interrupted"]], [False])
 
     def test_host_mode_left_by_an_interrupted_run_blames_no_program(self):
-        """qa-2 N3: the data folder is gone, so nothing tells whose writing mode it is; no program holds the keyboard."""
+        """N3 of an earlier review: the data folder is gone, so nothing tells whose writing mode it is; no program holds the keyboard."""
         self.dev.props[3] = 2
         self.assertEqual(main.guarded(main.setup_sync), {
             "ok": False, "message": "The keyboard is still in its writing mode; an interrupted change may have left it so. "
@@ -792,7 +870,7 @@ class PanelOnFaultyKeyboard(tf.FaultBase):
 
 
 class Review3(tf.FaultBase):
-    """The third review (agent/review/reviewer-typing-3.md): H1, M1, L1-L4 and C3, on the fake keyboard."""
+    """The third review (an earlier review): H1, M1, L1-L4 and C3, on the fake keyboard."""
     setUp, status, blocked = (PanelOnFaultyKeyboard.setUp, PanelOnFaultyKeyboard.status,
                               PanelOnFaultyKeyboard.blocked)
 
@@ -896,7 +974,7 @@ class Review3(tf.FaultBase):
         self.assertEqual(pressed, {"ok": True, "message": "Backup of profile 1 saved"})
 
     def test_two_presses_during_one_poll_only_one_runs(self):
-        # reviewer-typing-4: a double tap that lands during the plugin's own status read must not write twice
+        # an earlier review: a double tap that lands during the plugin's own status read must not write twice
         started, release = threading.Event(), threading.Event()
         real = main.status_sync
 
@@ -1036,6 +1114,109 @@ class OneButton(ts.SetupBase):
         self.assertEqual(run(main.Plugin().reset())["message"], "Nothing to put back: no profile holds changes of "
                          "this tool. Gamepad mode is off, so the keyboard types normally.")
 
+    def test_another_program_at_reset_and_setup_nothing_is_switched(self):
+        """An earlier review: the panel said "Nothing was written." with gamepad mode switched off."""
+        self.assertTrue(run(main.Plugin().setup())["ok"])
+        self.cycles.clear()
+        busy = "Another program (brave) is using the keyboard. Close it, then try again. "
+        for call in (lambda: main.Plugin().reset(), lambda: main.Plugin().setup({"standard": 2, "racing": None})):
+            with mock.patch.object(gamepad.osplat, "vendor_holders", lambda: ["brave (pid 7)"]):
+                self.assertEqual(run(call()), {"ok": False, "message": busy + "Nothing was written."})
+            self.assertEqual((self.cycles, self.pid, self.dev.props[gamepad.P_GAMEPAD]), ([], gamepad.PID_PAD, 9))
+
+    def test_a_reset_stopped_after_the_switch_says_the_mode_is_off(self):
+        self.assertTrue(run(main.Plugin().setup())["ok"])
+        real = gamepad.Session
+        for error, pid, said in (
+                (gamepad.Busy(gamepad.BUSY), gamepad.PID_NORMAL,
+                 main.MSG_SESSION + " No profile was changed. Gamepad mode is off now."),
+                (OSError(5, "Input/output error"), gamepad.PID_NORMAL,
+                 main.MSG_IO + " No profile was changed. Gamepad mode is off now."),
+                (OSError(19, "No such device"), None, main.MSG_ABSENT + " No profile was changed. The keyboard is not "
+                 "found now, so whether Gamepad mode is on cannot be seen.")):
+            self.set_mode(1)
+            switched = []
+
+            def switch(v, store=None):
+                self.set_mode(v)
+                self.pid = pid
+                switched.append(v)
+                return True
+
+            def session():                       # none after the switch
+                if switched:
+                    raise error
+                return real()
+            with mock.patch.object(gamepad, "Session", session), mock.patch.object(gamepad, "set_mode", switch):
+                self.assertEqual(run(main.Plugin().reset()), {"ok": False, "message": said})
+
+    def test_f1_put_back_after_a_failed_switch_says_the_mode_it_reads(self):
+        again = 'press "Put the keyboard back as it was" again.'
+        for pid, said in ((gamepad.PID_NORMAL, "Gamepad mode is off now, but no profile was put back yet; " + again),
+                          (None, "The keyboard is not found now. Plug it in, then " + again)):
+            self.assertTrue(run(main.Plugin().setup())["ok"])
+
+            def lost(v, store=None):
+                self.pid = pid
+                raise RuntimeError("SET 0x11a=0 failed: timeout")
+            with mock.patch.object(gamepad, "set_mode", lost), mock.patch.object(gamepad, "wait_for"):
+                self.assertEqual(run(main.Plugin().reset())["message"], said)
+            self.pid = gamepad.PID_PAD
+
+    def test_f5_setup_names_the_program_in_the_way_of_the_game_mode_settings(self):
+        self.assertTrue(run(main.Plugin().setup())["ok"])
+        self.set_mode(0)
+        self.dev.props[0x00ec] = 1
+        with mock.patch.object(gamepad.osplat, "vendor_holders", lambda: ["brave (pid 7)"]):
+            r = run(main.Plugin().setup())
+        self.assertTrue(r["message"].endswith(
+            "could not be switched off, so the gamepad profiles may respond badly while it is on. Another program (brave) is "
+            "using the keyboard. Close it, then press the button again."), r["message"])
+
+    LOST = OSError(19, "No such device")
+
+    def test_a_reset_that_fails_after_its_writes_does_not_say_nothing_was_changed(self):
+        """An earlier review 1 and 2: USB fails once the profiles are back; the mode was off already (as the
+        Web Hub button leaves it), or this reset switched it off."""
+        partly = main.MSG_IO + (' The keyboard may be only partly changed; press "Put the keyboard back as it was" again '
+                                "to finish it.")
+        for mode, said in ((0, partly), (1, partly + " Gamepad mode is off now.")):
+            self.assertTrue(run(main.Plugin().setup())["ok"])
+            self.set_mode(mode)
+            self.dev.written.clear()
+            with mock.patch.object(gamepad, "delete_orphans", side_effect=self.LOST):
+                r = run(main.Plugin().reset())
+            self.assertTrue(self.dev.written)
+            self.assertEqual(r, {"ok": False, "message": said})
+            self.assertTrue(run(main.Plugin().reset())["ok"])                   # the step it names finishes it
+            self.assertEqual((self.changed(), self.tool_files()), ([], []))
+
+    def test_a_setup_that_fails_between_two_profiles_does_not_say_nothing_was_changed(self):
+        real = gamepad.setup_pad
+
+        def second_fails(k, p, *a):
+            if p == 4:
+                raise self.LOST
+            return real(k, p, *a)
+        with mock.patch.object(gamepad, "setup_pad", second_fails):
+            r = run(main.Plugin().setup())
+        self.assertTrue(self.dev.written)
+        self.assertEqual(r, {"ok": False, "message": main.MSG_IO + " The keyboard may be only partly changed; press the "
+                                                                   "button again to finish it."})
+        self.assertTrue(run(main.Plugin().setup())["ok"])
+
+    def test_a_failure_before_any_write_says_nothing_was_changed(self):
+        nothing = {"ok": False, "message": main.MSG_IO + " " + main.UNCHANGED}
+        for mode in (0, 1):
+            self.assertTrue(run(main.Plugin().setup())["ok"])
+            self.set_mode(mode)
+            self.dev.written.clear()
+            self.cycles.clear()
+            with mock.patch.object(gamepad, "profile_ctx", side_effect=self.LOST):
+                self.assertEqual(run(main.Plugin().reset()), nothing)
+                self.assertEqual(run(main.Plugin().setup({"standard": 2, "racing": None})), nothing)
+            self.assertEqual((self.dev.written, self.cycles), ([], []))
+
     def test_proposal_then_one_press_puts_both_layouts(self):
         s = self.status()
         self.assertEqual(s["proposal"], {
@@ -1123,7 +1304,7 @@ class OneButton(ts.SetupBase):
         self.assertEqual((self.dev.props[fa], self.dev.props[ec], self.status(pl)["setup"]), (1, 1, NOT_SET_UP))
 
     def test_after_an_interrupted_reset_the_way_back_finishes_it(self):
-        """typing-flag-qa.md Q2: the main button would set up again, so the line names the other one."""
+        """An earlier review Q2: the main button would set up again, so the line names the other one."""
         self.assertTrue(run(main.Plugin().setup())["ok"])
         self.dev.fault(tf.at_step(self.dev.steps + 10))
         r = main.guarded(main.reset_sync)
@@ -1141,7 +1322,7 @@ class OneButton(ts.SetupBase):
         self.assertEqual((self.changed(), self.status()["setup"]), ([], NOT_SET_UP))
 
     def test_web_hub_and_back_without_the_data_folder(self):
-        """typing-flag-qa.md Q1."""
+        """An earlier review Q1."""
         self.assertTrue(run(main.Plugin().setup())["ok"])
         ts.WayBack.lose(self)
         self.assertTrue(run(main.Plugin().web_hub())["ok"])
@@ -1153,7 +1334,7 @@ class OneButton(ts.SetupBase):
         self.assertEqual((self.dev.written, self.status()["setup"]["state"]), ([], "set up"))
 
     def test_actuation_not_changed_and_no_racing_are_said_in_the_message(self):
-        """typing-flag-qa.md Q4, Q5."""
+        """An earlier review Q4, Q5."""
         r = run(main.Plugin().setup({"standard": 5, "racing": 4}))
         self.assertIn(" On profile 5 (Fn+T) the analog keys may react only at the keyboard's normal distance, not at a light "
                       "touch: this tool could not change that setting there.", r["message"])
@@ -1261,7 +1442,7 @@ class OneButton(ts.SetupBase):
         self.assertEqual(after, {"busy": False, "progress": None})
 
     def test_a_cancelled_setup_leaves_no_step_and_rereads_the_profiles(self):
-        """L4 of agent/review/backend-layouts-2.md: the panel closing (or Decky unloading) cancels the awaiting setup()
+        """L4 of an earlier review: the panel closing (or Decky unloading) cancels the awaiting setup()
         call while the worker thread still writes. busy stays true until that thread ends; then progress() shows no
         step of it (not the last one, which would read as a job still running), and the next status reads the
         profiles again (the job changed them), not the poll's cached ones."""
@@ -1300,7 +1481,7 @@ class OneButton(ts.SetupBase):
         self.assertEqual(poll["on"], {"3": "standard", "4": "racing"})
 
     def test_b1_a_profile_changed_after_a_reset_can_be_chosen(self):
-        """B1 of agent/review/frontend-layouts.md, replayed at dd7938d: the user switches a key off on profile 4, sets
+        """B1 of an earlier review, replayed: the user switches a key off on profile 4, sets
         up (Standard alone on 3), puts the keyboard back, switches a key off on profile 3, then picks Standard 3 and
         Racing 4 in the Change dialog. Before dd7938d profile 3 was refused and the status said "Press the button to
         fix it", which repeated the refusal; now both go on and the status says set up."""
@@ -1328,7 +1509,7 @@ class OneButton(ts.SetupBase):
         self.assertIn("nothing was changed", run(main.Plugin().setup())["message"])
 
     def test_b4_b5_changes_made_outside_keep_the_layouts_and_a_put_back_does_not_ask_for_the_button(self):
-        """B4 and B5 of agent/review/frontend-layouts-2.md (decky/preview/fixtures.py build_since, build_left): set up,
+        """B4 and B5 of an earlier review (decky/preview/fixtures.py build_since, build_left): set up,
         then the user changes an actuation on profile 3 and a secondary actuation on profile 4 in other software: still
         set up, the layouts stay, a press changes nothing. Then the user gives key x of profile 1 an own remap and puts
         the keyboard back: profile 1 is left as it is, and the status says "not set up" without asking for the button."""
@@ -1366,7 +1547,7 @@ class OneButton(ts.SetupBase):
         self.assertNotIn("Press the button", s["setup"]["line"])
 
     def test_the_line_never_promises_a_press_that_is_refused(self):
-        """M2 of agent/review/layouts-and-panel-reviewer.md in the panel: a full read and the polls after it say to choose
+        """M2 of an earlier review in the panel: a full read and the polls after it say to choose
         another profile while a press is refused, and to press only when the press works."""
         f, bp, W = self.dev.files, gamepad.bp, gamepad.KEYS["w"]
         p = main.Plugin()
@@ -1472,7 +1653,7 @@ class OneButton(ts.SetupBase):
 
 
 class FourCases(ts.SetupBase):
-    """The four starting states the panel cannot resolve by other buttons (agent/review/frontend-one-button.md,
+    """The four starting states the panel cannot resolve by other buttons (an earlier review,
     "Cannot be resolved from the panel"): the status line and each result are one plain sentence that is true
     and ends in one of the panel's two actions, a replug, or a plain fact; no file id, path or command."""
     PLAIN = re.compile(r"gamepad\.py|/|\b\d{5}\b|--profile")
@@ -1527,7 +1708,7 @@ class FourCases(ts.SetupBase):
         self.assertEqual(self.line(), "Not set up yet.")
 
     def test_reset_without_any_backup(self):
-        """typing-flag-reviewer.md M1 from the panel: the way back is offered and works with the data folder gone."""
+        """An earlier review M1 from the panel: the way back is offered and works with the data folder gone."""
         self.assertTrue(self.press(main.setup_sync)["ok"])
         shutil.rmtree(self.store)
         os.makedirs(self.store)
@@ -1583,7 +1764,7 @@ class FourCases(ts.SetupBase):
         self.assertEqual(self.line(), "Standard on profile 3 (Fn+E). The other profiles type. Switch profiles with "
                                       "Fn+Q to Fn+T.")
 
-    # ---- agent/review/reviewer-one-button.md M1, M2, M3, L2: the panel's words for the same states
+    # ---- an earlier review M1, M2, M3, L2: the panel's words for the same states
     def test_refused_gamepad_profile_leaves_the_mode_off(self):
         self.assertTrue(self.press(main.setup_sync, {"standard": 2, "racing": None})["ok"])
         with mock.patch.object(gamepad, "apply_one", side_effect=gamepad.Refused("planted")):

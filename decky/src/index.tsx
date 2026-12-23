@@ -141,7 +141,7 @@ function Key({ cap: c, top }: { cap: KeyCap; top: number }) {
 
 /** One layout on the keyboard: one control per key, two colours (analog or not). Drawn as two halves, the left one
  *  above the right one, so a key is about twice as wide as on one whole keyboard across the panel: the whole one was
- *  unreadable on the Deck (the user, 2026-12-21). */
+ *  unreadable on the Deck (2026-12-21). */
 function Keyboard({ layout, board }: { layout: Layout; board: "ansi" | "iso" }) {
   const caps = keyCaps(layout, board);
   const W = HALF_UNITS * UNIT, CAPTION = 8, GAP = 5, H = CAPTION + ROWS * ROW_H;

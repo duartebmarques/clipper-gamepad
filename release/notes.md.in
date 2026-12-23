@@ -8,7 +8,19 @@ no network, not affiliated with Corsair.
 
 Tested on one keyboard and one firmware only (Clipper Pro Mini 60 HE, firmware 2.0.70, USB 1b1c:2b31). See "What was tested".
 
-## Added
+## Changed in @VERSION@
+
+- When something fails, the message now says what is known about the keyboard: for **Use Corsair Web Hub**, `on`,
+  `off` and `toggle`, the setup and the put-back. In the cases fixed here it no longer says that nothing was changed or
+  written after sending a write, and it blames another program only when one was found. A few rare cases remain when an
+  answer from the keyboard is lost.
+- With gamepad mode on, the setup and the put-back now look for another program using the keyboard before they switch
+  it off.
+- These faults were found by review and by tests on a simulated keyboard, not seen failing on the real one; the fixes
+  were tested on a simulated keyboard only.
+- Not new, but missing from the 0.3.0 notes: the panel shows a picture of the keyboard with the gamepad layouts.
+
+## Added in 0.3.0
 
 - Steam Deck plugin: press **Set up the gamepad profiles**. **Change** picks other profiles, **Use Corsair Web Hub**
   switches gamepad mode off for Corsair's Web Hub page, and **Put the keyboard back as it was** undoes everything.
@@ -24,6 +36,8 @@ Tested on one keyboard and one firmware only (Clipper Pro Mini 60 HE, firmware 2
   menu (not yet tested in Steam).
 
 ## What was tested
+
+The keyboard tests below were made with builds before @VERSION@.
 
 Device test status (22 December 2026, one keyboard): with gamepad mode on, a plain profile typed T, G, B and 1, and
 profiles 1, 2 and 5 (with a typing setup from an earlier test version) still type; the Fn keys switch profiles. The
@@ -69,12 +83,14 @@ the Linux download.
 
 ## Downloads
 
+From the [Releases page](https://github.com/duartebmarques/clipper-gamepad/releases); source: https://github.com/duartebmarques/clipper-gamepad
+
 - `clipper-gamepad-decky-@VERSION@.zip`: for a Steam Deck with Decky Loader. Turn on Developer mode in Decky's settings, then install it from the ZIP. The zip holds its own README.
 - `clipper-gamepad-linux-@VERSION@.tar.gz`: for a Linux PC, a laptop, or a Steam Deck in Desktop Mode. It needs Python 3 and nothing else. If it reports `permission denied`, install the udev rule from the download (the README shows the two commands).
 
 Remove: press **Put the keyboard back as it was** (or run `reset`), then remove the plugin or delete the unpacked folder. Backups stay in `~/.local/share/clipper-gamepad/` until you delete that folder.
 
-Report problems, and results from other keyboards or firmware versions, on the Issues page of the repository.
+Report problems, and results from other keyboards or firmware versions, on the [Issues page](https://github.com/duartebmarques/clipper-gamepad/issues).
 
 ## Check the download
 

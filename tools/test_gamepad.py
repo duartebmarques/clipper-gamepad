@@ -55,7 +55,7 @@ class LayoutParsing(unittest.TestCase):
         self.assertEqual(len(targets), len({t for _k, t in lay}))
         self.assertEqual(index[[k for k, _t in lay].index(40)], index[[k for k, _t in lay].index(44)])
 
-    # S3: the two shipped layouts, exactly as the table of agent/research/design-layouts.md section 1
+    # S3: the two shipped layouts, exactly as the table of the design notes section 1
     DESIGN = {"w": "ls_up", "a": "ls_left", "s": "ls_down", "d": "ls_right", "i": "rs_up", "j": "rs_left",
               "k": "rs_down", "l": "rs_right", "capslock": "lt", "semicolon": "rt", "space": "a", "enter": "a",
               "backspace": "b", "r": "y", "f": "x", "c": "b", "q": "lb", "o": "rb", "x": "ls_click",
@@ -128,7 +128,7 @@ class KeyboardTargets(unittest.TestCase):
     """S1: keyboard-type targets (remap type 1), "key:<name>" in a layout."""
 
     def test_bytes(self):
-        # the user's own type 1 file (profile 2 backup, 28046) = keyboard key Up (0x52)
+        # a user's own type 1 file = keyboard key Up (0x52)
         self.assertEqual(bp.remap_file(bp.R_KEYBOARD, 0x52).hex(), "6e070100000000000152")
         lay = gamepad.parse_layout('{"a": "key:a", "lshift": "key:lshift", "ralt": "key:ralt", "w": "rt"}')
         self.assertEqual(lay, [(4, (1, 0x04)), (106, (1, 0xE1)), (111, (1, 0xE6)), (26, (5, 9))])
@@ -201,7 +201,7 @@ class KeyboardTargets(unittest.TestCase):
         self.assertIn("key:lshift", out)
         self.assertIn("keyboard shortcuts: keys:<modifier>+<key>, for example keys:lctrl+2", out)
         self.assertIn(" lshift ", out.splitlines()[1] + " ")
-        self.assertIn(" menu ", out.splitlines()[1] + " ")     # S1 of agent/research/design-layouts.md
+        self.assertIn(" menu ", out.splitlines()[1] + " ")     # S1 of the design notes
 
 
 class ByteLayouts(unittest.TestCase):
@@ -333,7 +333,7 @@ class Merge(unittest.TestCase):
 
 
 class IdRange(unittest.TestCase):
-    """S2 of agent/research/design-layouts.md: layout files in bp.OWN are shared by content."""
+    """S2 of the design notes: layout files in bp.OWN are shared by content."""
     T = [(5, i) for i in range(25)]
 
     @staticmethod
@@ -579,7 +579,7 @@ class FileDevice:
 
 
 class DeviceBase(unittest.TestCase):
-    """A FileDevice holding the developer's 2026-12-12 dump, and a backup store in a temporary folder."""
+    """A FileDevice holding a keyboard dump, and a backup store in a temporary folder."""
     def setUp(self):
         need_bk()
         self.orig = {int(n[:-4]): backup(n[:-4]) for n in os.listdir(BK) if n[:-4].isdigit()}
@@ -610,7 +610,7 @@ class DeviceBase(unittest.TestCase):
 
 
 class DeviceRun(DeviceBase):
-    """backup, apply, restore of profile 2 (the user's 4 type 1 remaps)."""
+    """backup, apply, restore of profile 2 (its 4 type 1 remaps)."""
     def test_typing_layout_apply_then_restore(self):
         self.assertTrue(gamepad.cmd_backup(None, 2, self.store).startswith("OK"))
         msg = self.apply(TEST_TYPING)
@@ -705,7 +705,7 @@ class DeviceRun(DeviceBase):
         self.assertEqual(self.changed(), [])
 
     def test_menu_key_binds_index_101(self):
-        # S1 (agent/research/design-layouts.md): the Menu key is key index 101 (the owner's map 28050 binds it)
+        # S1 (the design notes): the Menu key is key index 101 (a user's map in the test data binds it)
         self.assertEqual(gamepad.parse_layout('{"menu": "dpad_down"}'), [(101, (bp.R_GAMEPAD, 13))])
         self.assertTrue(gamepad.cmd_backup(None, 3, self.store).startswith("OK"))
         self.assertTrue(self.apply('{"menu": "dpad_down"}', 3).startswith("OK"))
@@ -720,7 +720,7 @@ class DeviceRun(DeviceBase):
                 '"rshift":"dpad_up","ralt":"dpad_left","menu":"dpad_down","rctrl":"dpad_right"}')
 
     def test_two_layouts_share_files_and_restore_deletes_a_shared_file_last(self):
-        # S2 (agent/research/design-layouts.md): Standard on 3, Racing (w=rt, s=lt) on 4 fit in <= 27 ids
+        # S2 (the design notes): Standard on 3, Racing (w=rt, s=lt) on 4 fit in <= 27 ids
         racing = self.STANDARD.replace('"w":"ls_up"', '"w":"rt"').replace('"s":"ls_down"', '"s":"lt"')
         for p, text in ((3, self.STANDARD), (4, racing)):
             self.assertTrue(gamepad.cmd_backup(os.path.join(self.store, f"backup-p{p}"), p, self.store).startswith("OK"))
@@ -774,7 +774,7 @@ class TypingKeys(unittest.TestCase):
     def test_fn_targets(self):
         self.assertEqual([gamepad.FN_TARGETS[gamepad.KEYS[n]] for n in "1 2 3 4 5 6 7 8 9 0 minus equal".split()],
                          list(range(0x3A, 0x46)))
-        # the manual's rows that send a keyboard key (agent/research/fn-layer.md), HID page 0x07
+        # the manual's rows that send a keyboard key (the research notes), HID page 0x07
         k = gamepad.KEYS
         want = {k["esc"]: 0x35, k["backspace"]: 0x4C, k["i"]: 0x49, k["o"]: 0x47, k["p"]: 0x46,
                 k["lbracket"]: 0x4A, k["rbracket"]: 0x4D, k["backslash"]: 0x4B, 50: 0x4B, k["enter"]: 0x4E,
@@ -802,7 +802,7 @@ class TypingKeys(unittest.TestCase):
         self.assertEqual(len(targets), 57 + 25)
 
     def test_merge_per_flag(self):
-        # the user's own Fn action on Backspace (flag 1, their file 28046) and a plain one on a (flag 0);
+        # the user's own Fn action on Backspace (flag 1, their own remap file) and a plain one on a (flag 0);
         # a mixed entry (theirs + an earlier pool action) keeps theirs only
         user = [(42, [(1, 28046, 0x41, 0)]), (4, [(0, 28045, 0x41, 0), (1, 31005, 0x41, 0)])]
         keep, ident, fn, _t = gamepad.typing_plan(backup(28003), 2, user)
@@ -829,8 +829,8 @@ class TypingKeys(unittest.TestCase):
 
 
 class TypingRun(DeviceBase):
-    """typing and restore on a FileDevice with the developer's 2026-12-12 dump (5 profiles, none with
-    a layout; profile 2 holds the user's 4 arrow remaps)."""
+    """typing and restore on a FileDevice with a keyboard dump (5 profiles, none with
+    a layout; profile 2 holds 4 arrow remaps)."""
     def typing(self, profile=None):
         return gamepad.cmd_typing(profile, self.store)
 
@@ -933,7 +933,7 @@ class TypingRun(DeviceBase):
         self.assertIn("left alone: 2 (gamepad)", self.typing())
 
     def test_oldest_backup_with_an_old_layout_is_not_used(self):
-        # the device's profile 1: its oldest backup holds the 28100-28104 layout of 2026-12-12
+        # profile 1 of the dump: its oldest backup holds the 28100-28104 layout of 2026-12-12
         old = os.path.join(self.store, "backup-20261212-184822")
         gamepad.write_backup(old, {15: self.orig[15], 28000: self.orig[28000], 28100: b"x"},
                              {"created": "2026-12-12T18:48:22+01:00", "profile_index": 1, "profile_fid": 28000})
@@ -970,7 +970,7 @@ class TypingRun(DeviceBase):
         self.assertEqual(dict(bp.parse_assignment_map(f[mfid]))[4], [(0, 28046, 0x41, 0)])
 
     def test_pool_budget_all_five_profiles(self):
-        # every profile typing (profile 2 with the user's 4 arrows): 86 shared files + 5 maps of 128 ids
+        # every profile typing (profile 2 with its own 4 arrows): 86 shared files + 5 maps of 128 ids
         msg = self.typing()
         self.assertNotIn("left alone", msg)
         self.assertEqual(len(self.pool()), 86 + 5)
@@ -981,7 +981,7 @@ class TypingRun(DeviceBase):
         self.assertEqual(self.changed(), [])
 
     def test_users_fn_action_wins_and_restore_exact(self):
-        # the user has their own Fn+Backspace on profile 1 (flag 1, their file 28046 = Up)
+        # the user has their own Fn+Backspace on profile 1 (flag 1, their own remap file = Up)
         f = self.dev.files
         self.assertEqual(bp.field(f[28000], bp.AMAP_OFS), 0)            # profile 1 has no map in the dump
         self.assertNotIn(28060, f)

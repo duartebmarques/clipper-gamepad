@@ -13,10 +13,15 @@ lit while it is on (seen in the keyboard's own Game Mode).
 
 Not affiliated with Corsair. Free, MIT licence (see LICENSE); it uses no network.
 
+**Tested on one keyboard and one firmware only** (see [What was tested](#what-was-tested)). Use at your own risk: writing
+device configuration can always go wrong.
+
 ## Install
 
+The plugin zip is on the [Releases page](https://github.com/duartebmarques/clipper-gamepad/releases).
+
 1. In Decky Loader, open Settings > General and turn on Developer mode.
-2. Open Settings > Developer > Install Plugin from ZIP File and choose `clipper-gamepad-decky-0.3.0.zip`.
+2. Open Settings > Developer > Install Plugin from ZIP File and choose `clipper-gamepad-decky-0.3.1.zip`.
 3. In Steam's Gaming Mode, open Quick Access, then **Clipper Gamepad**. No terminal and no Node.js are needed.
 
 ## Use
@@ -45,7 +50,8 @@ panel says so and the same buttons finish it or undo it.
 To uninstall, first put the keyboard back as it was, then remove Clipper Gamepad from Decky's plugin list.
 
 A profile the plugin cannot change safely is left as it is and named. If the keyboard is not found, check the USB
-cable; if another program is using it, close that program.
+cable; if another program is using it, close that program. When a button fails,
+the message says what is known about the keyboard, for example whether gamepad mode is on.
 
 The layouts differ only on W and S: left stick up and down in Standard, throttle and brake in Racing. Both have the
 d-pad on right Shift, right Alt, Menu and right Ctrl, and Guide on the left Win key. Left Alt sends Ctrl+2, which is
@@ -112,4 +118,5 @@ use; no recording was made).
 - Use at your own risk.
 
 Why it exists: the author wanted this keyboard to drive a racing game on a Steam Deck. The Linux download's README has
-the full account. Problems and reports from other keyboards are welcome on the Issues page of the repository.
+the full account. Problems and reports from other keyboards are welcome on the [Issues page](https://github.com/duartebmarques/clipper-gamepad/issues).
+Source and downloads: https://github.com/duartebmarques/clipper-gamepad

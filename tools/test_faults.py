@@ -1,4 +1,4 @@
-"""Reads and writes that fail at any step (agent/review/reviewer-typing.md H1, H2, M1-M5, L1, L2):
+"""Reads and writes that fail at any step (an earlier review H1, H2, M1-M5, L1, L2):
 a FileDevice that times out on purpose, one test per finding, and a walk that interrupts apply, typing
 and restore at every write step."""
 import json, os, sys, unittest
@@ -93,6 +93,7 @@ class FaultBase(DeviceBase):
         self.cycles = []
 
     def set_mode(self, v, store=None):
+        bp.WRITES["props"] += 1                 # the real one sends a SET
         self.cycles.append(v)
         return True
 
@@ -311,7 +312,7 @@ class Findings(FaultBase):
         self.assertEqual(self.changed(), [])
 
     def test_typing_all_skips_a_changed_profile_without_backup_and_goes_on(self):
-        # the coordinator's item (frontend report): a profile with this tool's files but no backup from
+        # a profile with this tool's files but no backup from
         # before them is left alone, named with its reason; the others are set up, one mode cycle at the end
         import shutil
         self.assertTrue(self.typing(3).startswith("OK"))
@@ -363,7 +364,7 @@ class Findings(FaultBase):
 
 
 class Review2(FaultBase):
-    """The second review (agent/review/reviewer-typing-2.md): M1-M3, the test gaps of L7, L1, L2, L4."""
+    """The second review (an earlier review): M1-M3, the test gaps of L7, L1, L2, L4."""
 
     def kill_at_keymap(self, profile=1, keymap=28003):
         self.dev.fault(lambda cmd, f, s: cmd == bp.C_WBEGIN and f == keymap)
@@ -542,7 +543,7 @@ class Review2(FaultBase):
 
 
 class Review3(FaultBase):
-    """The third review (agent/review/reviewer-typing-3.md): M2, L4 and the surviving mutation C2."""
+    """The third review (an earlier review): M2, L4 and the surviving mutation C2."""
     kill_at_keymap, drop_backups = Review2.kill_at_keymap, Review2.drop_backups
 
     def sigkill_at_keymap(self, profile=1, keymap=28003):

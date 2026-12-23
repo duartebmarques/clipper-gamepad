@@ -1,5 +1,5 @@
-"""The one action (agent/tasks/one-button.md): `setup --profile N` from every starting state and `reset`, on
-the fake keyboard holding the developer's dump (tools/test_gamepad.FileDevice through the real bp.Kb and its
+"""The one action (the design): `setup --profile N` from every starting state and `reset`, on
+the fake keyboard holding a keyboard dump (tools/test_gamepad.FileDevice through the real bp.Kb and its
 whitelist), plus the interruption walk over both (tools/test_faults.Walk)."""
 import json, os, re, shutil, sys, unittest
 from unittest import mock
@@ -19,7 +19,7 @@ REAL_SET_MODE = gamepad.set_mode
 
 def sends(files, pfid, value):
     """What each key of a profile sends, alone and with Fn, at property 0x011a = value: a model of the keyboard as
-    observed on the device (docs/protocol.md, agent/research/firmware-2.0.70.md) -> {key: target, (key, "Fn"): target},
+    observed on the device (docs/protocol.md, the research notes) -> {key: target, (key, "Fn"): target},
     target (remap type, code) or None. An assignment sends its target (a gamepad control only while the mode is on);
     without one a key does its own function when its key-mapping bit (0 alone, 1 with Fn) is set and the mode is off
     or the value has bit 3; in gamepad mode a key with a gamepad assignment has no other output (bit 2 is not set).
@@ -51,6 +51,7 @@ class SetupBase(tf.FaultBase):
         self.addCleanup(p.stop)
 
     def set_mode(self, v, store=None):
+        bp.WRITES["props"] += 1                 # the real one sends a SET
         self.cycles.append(v)
         self.pid = gamepad.PID_PAD if v else gamepad.PID_NORMAL
         self.dev.props[gamepad.P_GAMEPAD] = gamepad.PAD_ON if v else 0
@@ -176,7 +177,7 @@ class Setup(SetupBase):
         msg = self.setup(2)
         self.assertTrue(msg.startswith(
             f"OK Standard is now on profile 2 (Fn+W), and profiles 1, 3, 4 and 5 type as before. {WAY}. Details: "), msg)
-        # S3: the d-pad (right Shift, right Alt, Menu, right Ctrl) takes the keys of the user's 4 arrows on
+        # S3: the d-pad (right Shift, right Alt, Menu, right Ctrl) takes the keys of 4 own arrow remaps on
         # profile 2; reset brings them back (assert_back)
         self.assertIn("layout standard.json (28 keys) on profile 2: 26 remap files (26 new, 0 shared), map 28126, kept 0 "
                       "of your assignments", msg)
@@ -221,7 +222,7 @@ class Setup(SetupBase):
         self.assert_back()
 
     def test_present_state_made_by_the_separate_steps(self):
-        """The user's keyboard today (made by backup, apply, typing, on): setup sees it as set up; then another N."""
+        """A keyboard made by backup, apply, typing, on: setup sees it as set up; then another N."""
         self.ok(gamepad.cmd_backup(None, 2, self.store))
         self.ok(self.run_cmd(gamepad.cmd_apply, gamepad.DEFAULT_LAYOUT, 2, self.store))
         self.ok(self.typing())
@@ -319,7 +320,7 @@ class Setup(SetupBase):
         self.assertEqual({28000, 28030, 28040} & set(w), set())   # profiles without a layout are not written
         self.assertEqual(order, [(0, 0), (1, len(w))])            # off before the first write, on after the last
 
-    # ---- the four cases the panel's two actions must resolve or state (agent/review/backend-one-button-2.md)
+    # ---- the four cases the panel's two actions must resolve or state (an earlier review)
     def test_case1_foreign_gamepad_profile_counts_as_set_up_and_is_named(self):
         f = self.dev.files
         f[28095] = bp.remap_file(bp.R_GAMEPAD, 0)
@@ -341,7 +342,7 @@ class Setup(SetupBase):
     def test_case2_two_gamepads_one_without_copy(self):
         """Profile 2 made the gamepad, its backups gone, then profile 3 made a gamepad with the single steps:
         "profiles 2 and 3 are all gamepads". One press makes 3 the gamepad and 2 type by itself, and says that it is
-        not as it was (typing-flag-reviewer.md M1); reset then puts 3 back and leaves 2 typing."""
+        not as it was (an earlier review M1); reset then puts 3 back and leaves 2 typing."""
         self.ok(self.setup(2))
         for d in gamepad.find_backups(self.store, 28010):
             shutil.rmtree(d)
@@ -353,7 +354,7 @@ class Setup(SetupBase):
         msg = self.setup(3)
         self.assertRegex(msg, r"^OK Standard is now on profile 3 \(Fn\+E\), and profiles 1, 4 and 5 type as before\. "
                          + re.escape(f"{WAY}. {WayBack.plain_text(None, 2)} Details: "))
-        # the layout had taken the keys of the user's 4 arrows and no copy from before is left: none to keep
+        # the layout had taken the keys of 4 own arrow remaps and no copy from before is left: none to keep
         self.assertIn("kept 0 of your assignments", msg.split("profile 2: ")[1])
         self.assertEqual(self.unnamed(), [])                      # the old layout's files are deleted
         self.assert_set_up(3, lost=(2,))
@@ -527,14 +528,14 @@ class Setup(SetupBase):
 
 
 def no_keymap(prof):
-    """A profile file whose key-mapping field is empty (the reviewer's probe 4)."""
+    """A profile file whose key-mapping field is empty."""
     b = bytearray(prof)
     b[bp.KEYMAP_OFS:bp.KEYMAP_OFS + 2] = bytes(2)
     return bytes(b)
 
 
 class Review3(SetupBase):
-    """agent/review/reviewer-one-button.md M1-M3, L1, L2, L3 (each failed before its fix)."""
+    """An earlier review M1-M3, L1, L2, L3 (each failed before its fix)."""
     def assert_promise(self, before, first, n):
         """M1: with gamepad mode on, every profile that typed before the run still types, or is the gamepad of a
         finished run; the result states the mode as it is."""
@@ -624,11 +625,162 @@ class Review3(SetupBase):
         self.assertEqual(self.dev.written, written)
         self.assert_set_up(3)
 
+    def late_holder(self):
+        """Another program that opens the keyboard while it reconnects: not there at the first check."""
+        seen = []
+        return mock.patch.object(gamepad.osplat, "vendor_holders",
+                                 lambda: ["brave (pid 7)"] if seen or seen.append(1) else [])
+
+    def test_another_program_is_found_before_the_mode_is_touched(self):
+        """setup and reset with another program at the keyboard (it is open, its packets arrive, or it left the
+        writing mode): no reconnect, so "nothing written" holds for gamepad mode too."""
+        self.ok(self.setup(3))
+        written = list(self.dev.written)
+        self.cycles.clear()
+        for case, p in (("open", mock.patch.object(gamepad.osplat, "vendor_holders", lambda: ["brave (pid 7)"])),
+                        ("packets", mock.patch.object(bp.Kb, "listen", lambda k, seconds=None: 1)),
+                        ("writing mode", mock.patch.dict(self.dev.props, {gamepad.P_MODE: 2}))):
+            for run in (lambda: self.setup(2), self.reset):
+                with self.subTest(case), p:
+                    msg = run()
+                    self.assertTrue(msg.startswith("RAISED Busy: the keyboard is "), msg)
+                    self.assertTrue(msg.endswith("; nothing written"), msg)
+                    self.assertEqual((self.dev.written, self.cycles, self.pid), (written, [], gamepad.PID_PAD))
+        self.assert_set_up(3)
+        self.assert_back()
+
+    def cli_fails(self, *argv):
+        import contextlib, io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.object(gamepad.osplat, "data_dir", lambda: self.store):
+            self.assertEqual(gamepad.main(["gamepad.py", *argv]), 1)
+        return out.getvalue().strip()
+
+    def test_a_stop_after_the_switch_off_says_that_the_mode_is_off(self):
+        self.ok(self.setup(3))
+        written = list(self.dev.written)
+        with self.late_holder():
+            msg = self.cli_fails("reset")
+        self.assertEqual(msg, "gamepad: FAIL the keyboard is busy with another program (brave (pid 7) has it open); close "
+                              "it and try again; no profile was changed, but gamepad mode is off now")
+        self.assertEqual((self.dev.written, self.pid), (written, gamepad.PID_NORMAL))
+        self.ok(self.setup(3))
+        real = self.set_mode
+        with self.late_holder(), mock.patch.object(gamepad, "set_mode", lambda v, store=None: not v and real(v, store)):
+            msg = self.cli_fails("setup", "--standard", "2", "--racing", "none")     # the mode does not come back on
+        self.assertTrue(msg.endswith("; no profile was changed, but gamepad mode is off now"), msg)
+        self.assertEqual((self.dev.written, self.pid), (written, gamepad.PID_NORMAL))
+
+    def switch_fault(self, fault):
+        """The real mode switch on the fake keyboard; fault "lost": the SET is carried out and its answer lost, "gone":
+        USB disappears with it, "unread": carried out, then property 0x011a gives no answer. -> the state to look at."""
+        at, real = {"gone": False, "unread": False}, self.dev.write
+
+        def write(p):
+            if p[3] == bp.C_GET and p[4] | p[5] << 8 == gamepad.P_GAMEPAD and at["unread"]:
+                return
+            real(p)
+            if p[3] == bp.C_SET and p[4] | p[5] << 8 == gamepad.P_GAMEPAD:
+                self.pid = gamepad.PID_PAD if self.dev.props[gamepad.P_GAMEPAD] else gamepad.PID_NORMAL
+                self.dev.out.pop()
+                at[fault] = True
+        for q in (mock.patch.object(gamepad, "set_mode", REAL_SET_MODE), mock.patch.object(self.dev, "write", write),
+                  mock.patch.object(gamepad, "usb_pid", lambda: None if at["gone"] else self.pid),
+                  mock.patch.object(gamepad, "wait_for", lambda want, timeout=20: gamepad.usb_pid() == want),
+                  mock.patch.object(gamepad.time, "sleep")):
+            q.start()
+            self.addCleanup(q.stop)
+
+    def renew(self):
+        """A fresh fake keyboard without the fault, for the next case."""
+        self.doCleanups()
+        self.setUp()
+
+    def test_f1_put_back_says_the_mode_it_reads_after_a_failed_switch(self):
+        for fault, said in (("lost", "Gamepad mode is off now, but no profile was put back yet; run gamepad.py reset again."),
+                            ("gone", "The keyboard is not found now. Plug it in, then run gamepad.py reset again.")):
+            with self.subTest(fault):
+                self.ok(self.setup(3))
+                self.dev.written.clear()
+                self.switch_fault(fault)
+                msg, written = self.cli_fails("reset"), list(self.dev.written)
+                self.renew()
+                self.assertTrue(msg.startswith(f"gamepad: FAIL {said} Details: "), msg)
+                self.assertEqual(written, [])
+
+    def test_f2_f3_the_command_line_says_what_the_mode_is_after_a_failed_switch(self):
+        gone = "FAIL the keyboard is not found now; plug it in, then run the same command again"
+        for cmd, start, fault, said in (
+                ("webhub", 1, "lost", "OK Now open Corsair's Web Hub page"), ("webhub", 1, "gone", gone),
+                ("webhub", 1, "unread", "FAIL whether gamepad mode is off could not be confirmed; run the same command again"),
+                ("off", 1, "lost", "OK pid=2b31 mode=normal"), ("off", 1, "gone", gone),
+                ("toggle", 1, "lost", "OK pid=2b31 mode=normal"), ("toggle", 1, "gone", gone),
+                ("on", 0, "lost", "OK pid=2b53 mode=gamepad"), ("on", 0, "gone", gone),
+                ("on", 0, "unread", "FAIL gamepad mode is on, but whether the other keys type in it could not be checked; "
+                                    "run the same command again")):
+            with self.subTest(cmd=cmd, fault=fault):
+                self.set_mode(start)
+                self.switch_fault(fault)
+                try:
+                    msg = gamepad.run(gamepad.build_parser().parse_args([cmd]))
+                except RuntimeError as e:
+                    msg = f"RAISED {e}"
+                finally:
+                    self.renew()
+                self.assertTrue(msg.startswith(said), msg)
+
+    def test_f3_a_switch_that_did_not_land(self):
+        """The keyboard drops the SET: the mode is as it was, in a plain sentence."""
+        for cmd, start, said in (("off", 1, "gamepad mode did not switch off; it is still on"),
+                                 ("on", 0, "gamepad mode did not switch on; it is off"),
+                                 ("webhub", 1, "gamepad mode did not switch off, so Web Hub does not find the keyboard")):
+            self.set_mode(start)
+            with mock.patch.object(gamepad, "set_mode", side_effect=RuntimeError("SET 0x11a=0 failed: timeout")), \
+                 mock.patch.object(gamepad, "wait_for", return_value=False):
+                self.assertEqual(self.cli_fails(cmd), f"gamepad: FAIL {said}; run the same command again")
+        with mock.patch.object(gamepad, "usb_pid", lambda: None):
+            self.assertEqual(gamepad.mode_text(), "pid=None mode=unknown")
+
+    def test_f4_another_program_only_when_one_was_found(self):
+        self.set_mode(1)
+        self.dev.dead = True                      # connected, answers nothing
+        no_answer = "gamepad: FAIL the keyboard does not answer; unplug and replug it, then try again"
+        with mock.patch.object(gamepad, "set_mode", REAL_SET_MODE):
+            for cmd in ("setup", "reset", "status", "off", "on", "webhub", "backup"):
+                self.assertEqual(self.cli_fails(cmd), no_answer, cmd)
+        with mock.patch.object(gamepad.osplat, "vendor_holders", lambda: ["brave (pid 7)"]):
+            self.assertEqual(self.cli_fails("status"), "gamepad: FAIL " + gamepad.BUSY)
+
+    def test_f5_the_program_in_the_way_of_the_game_mode_settings_is_named(self):
+        self.ok(self.setup(3))
+        ec = 0x00ec
+        for found, who in ((mock.patch.object(gamepad.osplat, "vendor_holders", lambda: ["brave (pid 7)"]),
+                            "Another program (brave) is using the keyboard."),
+                           (mock.patch.object(bp.Kb, "listen", lambda k, seconds=None: 1),
+                            "Another program is using the keyboard, for example Web Hub in a browser.")):
+            self.set_mode(0)
+            self.dev.props[ec] = 1
+            with found:
+                msg = self.setup(3)
+            self.assertIn(f"while it is on. {who} Close it, then run gamepad.py setup again.", msg)
+        self.dev.fault(lambda c, f, s: c == bp.C_SET and f == ec, "drop", None)      # no other program: as before
+        self.assertIn("while it is on. Run gamepad.py setup again.", self.setup(3))
+
+    def test_the_command_line_says_nothing_written_only_when_nothing_was(self):
+        gone = gamepad.Refused("a map cannot be read; nothing written")
+        with mock.patch.object(gamepad, "keymap_size", side_effect=gone):       # before any write
+            self.assertEqual(self.cli_fails("reset"), f"gamepad: FAIL {gone}")
+        self.ok(self.setup(3))
+        self.set_mode(0)
+        with mock.patch.object(gamepad, "typing_states", side_effect=gone):     # after the profiles went back
+            self.assertEqual(self.cli_fails("reset"), "gamepad: FAIL a map cannot be read; the keyboard may be only partly "
+                                                      "changed, run the same command again to finish it")
+
     def test_m1_busy_after_the_switch_off_puts_the_mode_back(self):
         self.ok(self.setup(3))
         written = list(self.dev.written)
         self.cycles.clear()
-        with mock.patch.object(gamepad.osplat, "vendor_holders", lambda: ["brave (pid 7)"]):
+        with self.late_holder():
             msg = self.setup(2)
         self.assertTrue(msg.startswith("RAISED Busy: the keyboard is busy with another program"), msg)
         self.assertEqual((self.dev.written, self.cycles), (written, [0, 1]))
@@ -707,8 +859,8 @@ class Review3(SetupBase):
 
 
 class Destinations(SetupBase):
-    """S4 of agent/research/design-layouts.md: the customization check (K1-K3, judged from each profile's original)
-    and the proposal, on the fake keyboard holding the developer's dump (= the owner's keyboard of 2026-12-12)."""
+    """S4 of the design notes: the customization check (K1-K3, judged from each profile's original)
+    and the proposal, on the fake keyboard holding a keyboard dump."""
     DUMP = {1: [], 2: ["keys", "keyoff"], 3: [], 4: [], 5: ["unknown"]}
 
     def proposal(self):
@@ -732,7 +884,7 @@ class Destinations(SetupBase):
         self.assertEqual((pr["custom"][3], pr["standard"], pr["racing"]), (["nocopy"], 4, None))
 
     def repair_5(self):
-        """The owner's repair of 2026-12-13: profile 5's primary slot named a lighting file (28044) and its secondary
+        """A repaired keyboard: profile 5's primary slot named a lighting file (28044) and its secondary
         slot the real primary file (28045); now 24 -> 28045, 26 -> 28054, a copy of profile 4's secondary file."""
         f = self.dev.files
         prof = bytearray(f[28040])
@@ -862,7 +1014,7 @@ def layouts_v2(store):
 
 
 class QuickAccess(SetupBase):
-    """The Quick Access key (the user, 2026-12-22): left Alt sends left Ctrl + 2 on both layout profiles."""
+    """The Quick Access key (2026-12-22): left Alt sends left Ctrl + 2 on both layout profiles."""
     LALT = 107
 
     def test_left_alt_sends_the_shortcut_and_reset_takes_it_off(self):
@@ -880,7 +1032,7 @@ class QuickAccess(SetupBase):
         self.assert_back()
 
     def test_a_keyboard_set_up_before_it_is_upgraded_in_place(self):
-        """Set up with the silent keys and value 9 but left Alt unbound (the user's keyboard now)."""
+        """Set up with the silent keys and value 9 but left Alt unbound (as an earlier version left it)."""
         old = layouts_v2(self.store)
         with mock.patch.object(gamepad, "layouts_dir", lambda: old):
             self.ok(self.setup())
@@ -900,9 +1052,9 @@ class QuickAccess(SetupBase):
 
 
 class TwoLayouts(SetupBase):
-    """S5 of agent/research/design-layouts.md: setup puts Standard and Racing on the proposed (or chosen) profiles."""
+    """S5 of the design notes: setup puts Standard and Racing on the proposed (or chosen) profiles."""
     def today(self):
-        """The owner's keyboard before this change: 0.2.0's racing layout on profile 2 (its own 4 arrow keys kept in
+        """A keyboard set up by 0.2.0: 0.2.0's racing layout on profile 2 (its own 4 arrow keys kept in
         the map), typing on 1, 3, 4, 5, gamepad mode on (made by 0.2.0's one action = backup, apply, typing)."""
         path = os.path.join(self.store, "racing-0.2.0.json")
         with open(path, "w") as fh:
@@ -1031,7 +1183,7 @@ class TwoLayouts(SetupBase):
         self.assertEqual((self.dev.written, self.cycles), (written, cycles))
         _s, n = self.packets(lambda: gamepad.cmd_status(None, self.store))
         # 782: it makes the press's own checks, so that "set up" means a press writes nothing (it was 437 before M2 and
-        # L1 of layouts-and-panel-reviewer.md)
+        # L1 of an earlier review)
         self.assertLess(n, 800)
 
     def test_a_profile_already_so_is_skipped_but_a_changed_one_is_written_again(self):
@@ -1161,7 +1313,7 @@ class Verdict(unittest.TestCase):
                                                   "copy from before is left"))
         self.assertEqual(v(False, ["plain", G, "plain", "plain", "plain"], kept=[None, "found"]),
                          (again, S2, "gamepad mode is off", ""))
-        # typing-flag-reviewer.md L1: a profile with every key off is never "set up" nor "not set up"
+        # an earlier review L1: a profile with every key off is never "set up" nor "not set up"
         for on, kinds in ((True, ["plain", G, "plain", "plain", "plain"]), (False, ["plain", G, "plain", "plain", "plain"])):
             self.assertEqual(v(on, kinds, kept=[None, None, "silent"]),
                              (again, S2, "every key of profile 3 is switched off", ""))
@@ -1183,7 +1335,7 @@ class Verdict(unittest.TestCase):
 
 
 class PadFlag(SetupBase):
-    """Steps 2 to 4 of agent/research/design-typing-flag.md: gamepad mode is value 9, profiles without a layout are left
+    """Steps 2 to 4 of the design notes: gamepad mode is value 9, profiles without a layout are left
     alone, the keys of a layout profile without an assignment do nothing; Web Hub."""
     LAYOUT_FILES = {28020, 28023, 28025, 28030, 28033, 28035}     # profiles 3 and 4: profile, key mapping, actuation
 
@@ -1347,7 +1499,7 @@ class PadFlag(SetupBase):
                                                     f"did not switch on;"))
         self.ok(self.setup())
         with mock.patch.object(gamepad, "set_mode", lambda v, store=None: False):
-            self.assertTrue(gamepad.cmd_webhub().startswith("FAIL gamepad mode did not switch off"))
+            self.assertTrue(gamepad.cmd_webhub().startswith("FAIL gamepad mode does not read as off after the switch ("))
         with mock.patch.object(gamepad, "usb_pid", lambda: None):
             self.assertTrue(gamepad.cmd_webhub().startswith("FAIL keyboard not found"))
 
@@ -1355,7 +1507,7 @@ class PadFlag(SetupBase):
 class Lighting(SetupBase):
     """The user's hand-made lighting, changed after this tool's backup was taken, survives every way back: no lighting
     list or effect file is ever written or deleted, and the profile file keeps the keyboard's lighting list id (offset
-    12). Two forms of the change: the list's content (as on the owner's profiles 1 and 2, with effect files 28150-28152
+    12). Two forms of the change: the list's content (as on a keyboard with own lighting, with effect files 28150-28152
     outside this tool's ranges), and a list with another id."""
     LIST = 28070                                  # the other list id, as Web Hub could take it
 
@@ -1568,7 +1720,7 @@ class Lighting(SetupBase):
 
 
 class WayBack(SetupBase):
-    """agent/review/typing-flag-reviewer.md M1, L1, L3: a layout profile always has a way back to typing, and reset says
+    """An earlier review M1, L1, L3: a layout profile always has a way back to typing, and reset says
     that the keyboard types normally only when it does (each failed before its fix)."""
     Z = 29
     TYPES = "Gamepad mode is off, so the keyboard types normally."
@@ -1769,14 +1921,14 @@ class WayBack(SetupBase):
     def test_l3_a_value_that_stays_or_cannot_be_read_is_not_called_off(self):
         PadFlag.mode_device(self, lambda v: v or 2)               # a keyboard that keeps 2 (normal USB id)
         self.dev.props[gamepad.P_GAMEPAD] = 2
-        self.assertTrue(gamepad.cmd_webhub().startswith("FAIL gamepad mode did not switch off"))
+        self.assertTrue(gamepad.cmd_webhub().startswith("FAIL gamepad mode does not read as off after the switch ("))
         self.dev.fault(lambda c, f, s: c == bp.C_GET and f == gamepad.P_GAMEPAD, "drop", None)
         with mock.patch.object(gamepad.time, "sleep", lambda s: None):
-            self.assertTrue(gamepad.cmd_webhub().startswith("FAIL gamepad mode did not switch off"))
+            self.assertTrue(gamepad.cmd_webhub().startswith("FAIL gamepad mode does not read as off after the switch ("))
 
 
 class QaTypingFlag(SetupBase):
-    """agent/review/typing-flag-qa.md Q1 to Q6 and the wording of typing-flag-ux.md T2 to T4 (each failed before its fix)."""
+    """An earlier review Q1 to Q6 and the wording of an earlier review T2 to T4 (each failed before its fix)."""
     HOST = "host-controlled"
 
     def stop(self, n, command, mode="kill"):
@@ -2025,7 +2177,7 @@ class QaTypingFlag(SetupBase):
 
 
 class SecondLook(SetupBase):
-    """agent/review/typing-flag-reviewer-3.md M1, L1, L2 and typing-flag-qa-2.md N1, N3, Q7, Q10, Q12 (each failed before its
+    """An earlier review M1, L1, L2 and an earlier review N1, N3, Q7, Q10, Q12 (each failed before its
     fix)."""
     stop, lose = QaTypingFlag.stop, WayBack.lose
     ANALOG_3 = sorted(gamepad.analog_keys(gamepad.layout_targets("standard").items()))
@@ -2470,7 +2622,7 @@ class SetupWalk(SetupBase):
     def test_reset(self):
         self.walk(lambda: self.ok(self.setup(), "setup"), self.reset, lambda: None)
 
-    # ---- the write paths without a backup from before (a copy as found, agent/review/backend-one-button-2.md)
+    # ---- the write paths without a backup from before (a copy as found, an earlier review)
     def walk_found(self, before, command, undo, pfid, check=None):
         """tf.Walk.walk for a profile that has no backup from before: before() -> the keyboard's files in the state
         the copy as found holds; after undo() the keyboard holds the dump except profile pfid, which is as in that
@@ -2571,7 +2723,7 @@ class SetupWalk(SetupBase):
 
 
 class ReviewLayouts(SetupBase):
-    """agent/review/reviewer-layouts.md M1, M2, L1, L3, L5 (each failed before its fix). Profiles 3 and 4 of the dump
+    """An earlier review M1, M2, L1, L3, L5 (each failed before its fix). Profiles 3 and 4 of the dump
     have no assignment map; keys z (29) and v (25) are in neither layout."""
     Z, V = 29, 25
 
@@ -2740,7 +2892,7 @@ class ReviewLayouts(SetupBase):
 
 
 class ReviewLayouts3(SetupBase):
-    """agent/review/frontend-layouts-2.md B4, B5 and the rule behind them (each failed before its fix): a profile that
+    """An earlier review B4, B5 and the rule behind them (each failed before its fix): a profile that
     carries a layout of this tool stays its destination when the user later changes something on it in other software;
     a status after a put-back that left a profile as it is, or one where a press would only repeat a refusal, does not
     ask for the button."""
@@ -2876,7 +3028,7 @@ class Later:
 
 
 class ReviewLayouts4(Later, SetupBase):
-    """agent/review/layouts-and-panel-reviewer.md M1, M2, L1 (each failed before its fix)."""
+    """An earlier review M1, M2, L1 (each failed before its fix)."""
     SET_UP = ReviewLayouts3.SET_UP
 
     def settled(self, note=""):

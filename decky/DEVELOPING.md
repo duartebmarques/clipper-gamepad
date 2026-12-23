@@ -1,8 +1,8 @@
 # Developing the Decky plugin
 
-Looking for the downloads? See the main README.md.
+Looking for the downloads? See the [main README](../README.md) or the [Releases page](https://github.com/duartebmarques/clipper-gamepad/releases).
 
-For people who build or change the plugin from the source repository. This file is not in the plugin
+For people who build or change the plugin from the [source repository](https://github.com/duartebmarques/clipper-gamepad). This file is not in the plugin
 zip; the zip's README is `decky/README.md`.
 
 ## Layout
@@ -33,6 +33,10 @@ commit and writes the zip next to the Linux archive.
 
 `decky/preview/` renders the real panel code with stand-in components and a fake backend, so it
 looks only roughly like Steam. The screenshots are written to the folder given as the argument.
+
+Many tests skip without a device backup of the keyboard, which is not part of the public source
+([repository](https://github.com/duartebmarques/clipper-gamepad)): at 0.3.0, 260 of 343 tool tests and 55 of 98 Decky tests skipped there.
+A pass with skips does not cover what was skipped.
 
 ## Install a development build
 Decky Loader: Settings > General (Developer mode on) > Settings > Developer > Install Plugin from ZIP

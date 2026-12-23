@@ -23,10 +23,12 @@ always go wrong.
 
 ## Choose your download
 
+Download from the [Releases page](https://github.com/duartebmarques/clipper-gamepad/releases).
+
 | You have | Download |
 |---|---|
-| A Steam Deck with Decky Loader | `clipper-gamepad-decky-0.3.0.zip` (the zip holds its own README) |
-| A Linux PC, a laptop, or a Steam Deck in Desktop Mode | `clipper-gamepad-linux-0.3.0.tar.gz` (command line, below) |
+| A Steam Deck with Decky Loader | `clipper-gamepad-decky-0.3.1.zip` (the zip holds its own README) |
+| A Linux PC, a laptop, or a Steam Deck in Desktop Mode | `clipper-gamepad-linux-0.3.1.tar.gz` (command line, below) |
 
 Steam Deck: in Decky Loader turn on Developer mode (Settings > General), then Settings > Developer > Install
 Plugin from ZIP File. In Steam's Gaming Mode, open Quick Access, choose **Clipper Gamepad** and press
@@ -39,8 +41,8 @@ Fn+Q to Fn+T has not been checked on the keyboard yet. Set up with an earlier ve
 Python 3 is all you need; there is no driver to install.
 
 ```
-tar xzf clipper-gamepad-linux-0.3.0.tar.gz
-cd clipper-gamepad-linux-0.3.0
+tar xzf clipper-gamepad-linux-0.3.1.tar.gz
+cd clipper-gamepad-linux-0.3.1
 python3 gamepad.py setup
 ```
 
@@ -84,7 +86,9 @@ sudo udevadm control --reload && sudo udevadm trigger
 
 Other failures print one `gamepad: FAIL ...` line: `keyboard not found` (plug it in, check the cable), or
 `the keyboard is busy with another program; try again` (close the other program: another terminal, the Decky
-panel, a Web Hub browser tab; never run two commands at once). If a cut-off run leaves the keyboard in its writing
+panel, a Web Hub browser tab; never run two commands at once), or `the keyboard does not answer; unplug and replug
+it, then try again`. When a command fails part-way, the line says what is known about gamepad mode and whether the
+keyboard may be only partly changed. If a cut-off run leaves the keyboard in its writing
 mode, the command says so: unplug and replug the keyboard, then run again.
 
 Separate steps, for the terminal only (`setup` and `reset` run them): `backup --profile N`, `apply LAYOUT
@@ -242,7 +246,8 @@ keyboard's own Game Mode (Fn+G), and `reset` puts back what it found.
 
 ## Problems and reports
 
-Problems and reports from other keyboards or firmware versions are welcome on the Issues page of the repository.
+Problems and reports from other keyboards or firmware versions are welcome on the [Issues page](https://github.com/duartebmarques/clipper-gamepad/issues).
+Source and downloads: https://github.com/duartebmarques/clipper-gamepad
 
 ## Licence
 

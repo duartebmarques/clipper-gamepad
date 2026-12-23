@@ -1,6 +1,6 @@
 # Layouts
 
-Downloads: see the main README.md.
+Downloads: see the [main README](../README.md).
 
 A layout is a JSON object that maps keyboard keys to gamepad controls:
 

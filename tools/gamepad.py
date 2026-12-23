@@ -8,12 +8,12 @@ Every packet goes through tools/bragi_proto.py's whitelist; writes stay in the p
 and primary actuation file of the chosen profile and in this tool's own file id ranges 28100-28149
 (layouts) and 31000-31127 (keyboard-key files shared by typing profiles).
 Host calls (device lookup, data folder, shortcuts, notifications) go through tools/osplat.py."""
-import argparse, datetime, glob, hashlib, json, os, sys, time
+import argparse, datetime, functools, glob, hashlib, json, os, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bragi_proto as bp
 import osplat
 
-VERSION = "0.3.0"                               # same as decky/package.json (a test checks it)
+VERSION = "0.3.1"                               # same as decky/package.json (a test checks it)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.abspath(__file__)
 
@@ -32,7 +32,7 @@ P_ACTIVE, P_MODE, P_GAMEPAD = 0x006e, 3, 0x011a
 GAME_PROPS = {0x00fa: "press-depth (actuation)", 0x00ec: "Rapid Trigger"}      # in sentences (own_settings)
 GAME_SHORT = {0x00fa: "press depth", 0x00ec: "Rapid Trigger"}                  # in the status line (game_text)
 # Gamepad mode on, as this tool sets it: bit 0 the XInput controller (pid 2b53), bit 3 "keys without a gamepad
-# assignment keep typing" (agent/research/firmware-2.0.70.md; both seen on the device 2026-12-22). Value 1, which earlier
+# assignment keep typing" (the research notes; both seen on the device 2026-12-22). Value 1, which earlier
 # versions set, silences those keys.
 PAD_ON = 9
 MAX_KEYS = len(bp.OWN) - 1                     # one id of the range holds the assignment map
@@ -58,7 +58,7 @@ KEY_TARGETS.update(right=0x4F, left=0x50, down=0x51, up=0x52)
 SHORTCUT = "keys:<modifier>+<key>"               # a layout's keyboard shortcut (shortcut_codes), e.g. keys:lctrl+2
 # typing rebuilds the factory Fn layer's rows that send a keyboard key: {key index: (HID usage, how the row
 # of Corsair's manual for the Clipper Pro Mini 60 was seen)}. "read" = in the fetched manual text; "snippet"
-# = only in a search snippet of it (agent/research/fn-layer.md, 2026-12-13); "snippet" rows await the device.
+# = only in a search snippet of it (the research notes, 2026-12-13); "snippet" rows await the device.
 # Usages: USB HID Usage Tables 1.4, Keyboard/Keypad page 0x07. Media rows are left alone (mute and volume
 # work in gamepad mode without an assignment, device test 2026-12-13). Firmware rows (profiles, brightness,
 # Rapid Trigger, actuation, FlashTap, Game Mode, macro recording, PlayStation mode) are never assigned.
@@ -99,7 +99,15 @@ class Blocked(Refused):
 # Device errors whose text is a whole sentence for the user; main() prints them without a type name.
 # Each keeps its built-in base, so callers that catch RuntimeError/OSError (decky/main.py) still do.
 class Busy(RuntimeError):
-    """The keyboard did not grant a session: another program (or another run of this tool) holds it."""
+    """Another program (or another run of this tool) talks to the keyboard. other: its name when it was found by name,
+    "" when only its packets were seen, None when no other program was found (a keyboard left in its writing mode)."""
+    def __init__(self, text, other=""):
+        super().__init__(text)
+        self.other = other
+
+
+class NoAnswer(RuntimeError):
+    """The keyboard is connected but answers no session start, and no other program was found talking to it."""
 
 
 class NoAccess(PermissionError):
@@ -116,6 +124,8 @@ class Interrupted(RuntimeError):
 
 NOT_FOUND = "keyboard not found: check the USB cable (expects 1b1c:2b31 or 2b53)"
 BUSY = "the keyboard is busy with another program; try again"
+NO_ANSWER = "the keyboard does not answer; unplug and replug it, then try again"
+GONE = "the keyboard is not found now; plug it in, then run the same command again"
 HOST_LEFT = "the keyboard stayed in host-controlled mode"
 WRITING_LEFT = "the keyboard stayed in its writing mode"     # HOST_LEFT for someone who runs only setup and reset
 NO_BACKUP_BEFORE = "has no backup from before them"
@@ -186,7 +196,7 @@ def load_layout(path):
 def remap_targets(layout):
     """Distinct remap files a layout needs, in order: one per distinct target (remap type, code); keys
     sending the same control or key share its file (a keyboard-key file shared by keys was device test E1;
-    a gamepad file shared by keys and by profiles is device test D2 of agent/research/design-layouts.md).
+    a gamepad file shared by keys and by profiles is device test D2 of the design notes).
     -> (targets [(rtype, code)], index of each layout entry's file)."""
     targets, index, shared = [], [], {}
     for _key, t in layout:
@@ -255,7 +265,7 @@ def restore_ids(backup_ids, others, existing):
 
 def plan_ids(targets, old_amap, mine, others, existing, contents=None, reserved=()):
     """File ids in bp.OWN for one remap file per target + 1 assignment map (S2 of
-    agent/research/design-layouts.md: a remap file is shared by every key and profile that sends its
+    the design notes: a remap file is shared by every key and profile that sends its
     control, so two layouts fit the 50 ids with room for the write order).
     targets: distinct (remap type, code); old_amap: the profile's current map id; mine: ids in range this
     profile references; others: ids other profiles reference; existing: ids in range that exist on the
@@ -388,7 +398,7 @@ def write_backup(dirpath, files, meta):
 
 def new_backup_dir(store, tail):
     """A backup folder name not taken yet: backup-YYYYmmdd-HHMMSS<tail>, then -2, -3 ... after it (two backups in one
-    second, L5 of agent/review/reviewer-layouts.md; find_backups orders equal times by name, so the later one wins)."""
+    second, L5 of an earlier review; find_backups orders equal times by name, so the later one wins)."""
     stem = os.path.join(store, f"backup-{time.strftime('%Y%m%d-%H%M%S')}{tail}")
     d, n = stem, 1
     while os.path.exists(d):
@@ -782,7 +792,9 @@ def start_session(k):
     try:
         return k.start()
     except RuntimeError as e:       # no reply, or a reply to someone else's session start
-        raise Busy(BUSY) from e
+        if k.foreign or osplat.vendor_holders():
+            raise Busy(BUSY) from e
+        raise NoAnswer(NO_ANSWER) from e
 
 
 class Session:
@@ -861,13 +873,13 @@ class WriteGate:
     def __init__(self, k, store, fids=(), run=None):
         self.k, self.store, self.done, self.note, self.fids, self.run = k, store, False, "", set(fids), run
 
-    def __call__(self):
-        if self.done:
-            return self.note
+    def check(self):
+        """The checks alone, only reading: Busy as above, else the keyboard's operating mode (GET P_MODE)."""
         holders = osplat.vendor_holders()
         if holders:
             raise Busy(f"the keyboard is busy with another program ({', '.join(holders)} has it open); "
-                       f"close it and try again; nothing written")
+                       f"close it and try again; nothing written",
+                       ", ".join(sorted({h.split(" (pid ")[0] for h in holders})))
         if self.k.listen():
             raise Busy("the keyboard is busy with another program (its packets arrive on the command "
                        "channel, e.g. Web Hub open in a browser); close it and try again; nothing written")
@@ -880,7 +892,14 @@ class WriteGate:
                                 for _f, m in sorted(markers.items()))
                 raise Busy("the keyboard is still in its writing mode, and no other program was found using it: an "
                            "interrupted change may have left it so; unplug and replug the keyboard, then try again"
-                           + other + "; nothing written")
+                           + other + "; nothing written", None)
+        return mode
+
+    def __call__(self):
+        if self.done:
+            return self.note
+        mode = self.check()
+        if mode is not None and mode[0] == 2:
             self.k.setprop(P_MODE, 1)
             self.note = f"first put the keyboard back from {'its writing' if self.run else 'host-controlled'} mode"
         if mode is not None:
@@ -1096,8 +1115,9 @@ def game_text(values):
 def game_set(k, want, gate):
     """SET each property of want {property: 0 or 1} that reads otherwise, and read it back; gate() (WriteGate) runs
     before the first SET. Never raises for a keyboard or gate that fails: -> {"done": [names], "failed": [names],
-    "kept": {property: value} of want that did not land, "details": [text]}."""
-    out = {"done": [], "failed": [], "kept": {}, "details": []}
+    "kept": {property: value} of want that did not land, "details": [text], "other": Busy.other of a gate that found
+    another program, else None}."""
+    out = {"done": [], "failed": [], "kept": {}, "details": [], "other": None}
     for p, v in want.items():
         try:
             now = k.get(p)
@@ -1112,6 +1132,7 @@ def game_set(k, want, gate):
             out["details"].append(f"Game Mode {GAME_PROPS[p]} override ({p:#06x}) set to {v}")
         except (RuntimeError, OSError) as e:
             out["failed"].append(GAME_PROPS[p])
+            out["other"] = getattr(e, "other", out["other"])
             out["kept"][p] = v
             out["details"].append(f"Game Mode {GAME_PROPS[p]} override ({p:#06x}) not set to {v}: {e}")
     return out
@@ -1216,18 +1237,83 @@ def set_mode(v, store=None):
     return now == PAD_ON
 
 
+def settled(want, e=None):
+    """The USB id once a mode switch towards want that raised e has settled: one that landed without its answer makes the
+    keyboard reconnect a moment later. Busy and NoAnswer come before the switch: no wait."""
+    if e is not None and not isinstance(e, (Busy, NoAnswer)) and usb_pid() != want:
+        wait_for(want, 5)
+        if usb_pid() is None:
+            wait_for(want, 15)
+    return usb_pid()
+
+
+def switch_state(on, hub=False, e=None):
+    """What the keyboard is in after a mode switch that failed (e: its error, None when the read-back did not show the
+    mode), read now, because the failure does not tell whether the switch landed: "done" (it did), "stayed" (the mode is
+    as it was), "gone" (the keyboard is not found), "unread" (the USB id does not tell, and property 0x011a gives no
+    answer) or "silent" (on, without the setting that keeps the other keys typing). hub: off must read 0 (cmd_webhub)."""
+    want = PID_PAD if on else PID_NORMAL
+    pid = settled(want, e)
+    if pid is None:
+        return "gone"
+    if pid != want:
+        return "stayed"
+    if not on and not hub:
+        return "done"
+    try:
+        value = read_pad_value(2)
+    except (Refused, RuntimeError, OSError):
+        value = None
+    if value is None:
+        return "unread"
+    if value == (PAD_ON if on else 0):
+        return "done"
+    return "silent" if on else "stayed"
+
+
+def cmd_switch(on, hub=False):
+    """The command line's on, off, toggle and webhub: cmd_onoff or cmd_webhub, a failure told by switch_state."""
+    was, e = usb_pid(), None
+    if was is None:
+        return "FAIL " + NOT_FOUND
+    try:
+        msg = cmd_webhub() if hub else cmd_onoff(1 if on else 0)
+        if msg.startswith("OK"):
+            return msg
+    except (Refused, RuntimeError, OSError) as err:
+        e = err
+    plain = isinstance(e, (Refused, Busy, NoAnswer, NoAccess, NotFound))      # its text is a sentence with a next step
+    if plain and usb_pid() == was:                # it came before any switch
+        return f"FAIL {e}"
+    state = switch_state(on, hub, e)
+    if state == "done":
+        return "OK " + (WEB_HUB_NOW if hub else mode_text())
+    if state == "gone":
+        return "FAIL " + GONE
+    fact = {"stayed": "gamepad mode did not switch off, so Web Hub does not find the keyboard" if hub else
+                      f"gamepad mode did not switch {'on; it is off' if on else 'off; it is still on'}",
+            "silent": "gamepad mode is on, but the other keys do not type in it",
+            "unread": "gamepad mode is on, but whether the other keys type in it could not be checked" if on else
+                      "whether gamepad mode is off could not be confirmed"}[state]
+    return f"FAIL {fact}{f': {e}' if plain else '; run the same command again'}"
+
+
+def mode_text():
+    pid = usb_pid()
+    return f"pid={pid} mode={ {PID_PAD: 'gamepad', PID_NORMAL: 'normal'}.get(pid, 'unknown')}"
+
+
 def cmd_onoff(v):
     if usb_pid() is None:
         return "FAIL " + NOT_FOUND
-    ok = set_mode(v)
-    pid = usb_pid()
-    return f"{'OK' if ok else 'FAIL'} pid={pid} mode={'gamepad' if pid == PID_PAD else 'normal'}"
+    return f"{'OK' if set_mode(v) else 'FAIL'} {mode_text()}"
 
 
 # After the mode went off for Web Hub (terminal and panel): the next step first. That the layout profiles do not type
 # with the mode off was not tried on the keyboard, so nothing is claimed about them.
 WEB_HUB = ("open Corsair's Web Hub page in a Chromium-based browser{off}. When you are done, close it and {back}. Until then "
            "type on one of your other profiles (Fn+Q to Fn+T); the ones with a gamepad layout are not meant to type.")
+WEB_HUB_NOW = "Now " + WEB_HUB.format(off="; gamepad mode is off for it", back="run: gamepad.py setup")
 
 
 def cmd_webhub():
@@ -1237,8 +1323,8 @@ def cmd_webhub():
     if usb_pid() is None:
         return "FAIL " + NOT_FOUND
     if read_pad_value() != 0 and not (set_mode(0) and read_pad_value(5) == 0):
-        return "FAIL gamepad mode did not switch off, so Web Hub does not find the keyboard; run the same command again"
-    return ("OK Now " + WEB_HUB.format(off="; gamepad mode is off for it", back="run: gamepad.py setup"))
+        return f"FAIL gamepad mode does not read as off after the switch ({mode_text()})"      # switch_state tells more
+    return "OK " + WEB_HUB_NOW
 
 
 def notify(msg):
@@ -1247,7 +1333,7 @@ def notify(msg):
 
 def cmd_toggle(do_notify=False):
     pid = usb_pid()
-    msg = "FAIL " + NOT_FOUND if pid is None else cmd_onoff(0 if pid == PID_PAD else 1)
+    msg = "FAIL " + NOT_FOUND if pid is None else cmd_switch(pid != PID_PAD)
     if do_notify:
         notify(("gamepad mode ON" if usb_pid() == PID_PAD else "keyboard mode (gamepad OFF)")
                if msg.startswith("OK") else msg)
@@ -2526,7 +2612,7 @@ class _Stop(Exception):
 
 class ChangedSince(Refused):
     """A profile changed outside this tool since this tool changed it, in a way since_files cannot keep while
-    putting it back: it is left as it is (M1 of agent/review/reviewer-layouts.md); nothing written."""
+    putting it back: it is left as it is (M1 of an earlier review); nothing written."""
     def __init__(self, p):
         super().__init__(f"profile {p} was changed outside this tool since this tool changed it, and putting it back "
                          f"would undo that change; nothing written")
@@ -2581,7 +2667,7 @@ def put_back(k, ctx, marker, store, gate, o, size, reset=False):
 
 
 def make_plain(k, ctx, marker, store, gate, o):
-    """The way back to typing of a profile without a copy that types (M1 of agent/review/typing-flag-reviewer.md): this
+    """The way back to typing of a profile without a copy that types (M1 of an earlier review): this
     tool's assignments go, every key without an assignment of the user's gets its own function back, and so does the
     factory Fn row where this tool had replaced it; the user's assignments stay, those a layout had taken from the copy
     as found (take_found, kept first) included. They are held by a map in bp.POOL, none when there are none.
@@ -2982,7 +3068,7 @@ class PadOffSession:
 
     def pad_off(self):
         """Switch gamepad mode off. The keyboard re-enumerates: nothing read before is trusted after it (the read cache
-        starts empty; L3 of agent/review/reviewer-layouts.md: that the switch changes no file is not shown)."""
+        starts empty; L3 of an earlier review: that the switch changes no file is not shown)."""
         allowed = set(self._s.k.writable)
         self.__exit__(None, None, None)
         self._cache = (None, None)
@@ -2993,10 +3079,46 @@ class PadOffSession:
         self._s.k.writable |= allowed
 
 
+def mode_word():
+    """Gamepad mode as the USB id shows it now: "on", "off", or "unknown" while the keyboard is not found."""
+    return {PID_PAD: "on", PID_NORMAL: "off"}.get(usb_pid(), "unknown")
+
+
+def tells_writes(run):
+    """Decorator of setup_run and reset_run: an error that leaves the run carries what the run had sent by then (bp.WRITES): files (a profile or another file may be changed), sets (a property was set), and mode_now (mode_word) when
+    gamepad mode is not as it was before the run, else None. with_writes and the panel word it."""
+    @functools.wraps(run)
+    def told(*a, **kw):
+        before, mode = dict(bp.WRITES), mode_word()
+        try:
+            return run(*a, **kw)
+        except Exception as e:
+            e.files, e.sets = (bp.WRITES[x] > before[x] for x in ("files", "props"))
+            now = mode_word()
+            e.mode_now = now if e.sets and now != mode else None
+            raise
+    return told
+
+
+def with_writes(msg, e):
+    """The command line's text of an error, true about what the run had sent before it (tells_writes)."""
+    if not (getattr(e, "files", False) or getattr(e, "sets", False)):
+        return msg
+    state = "" if e.mode_now is None else f"gamepad mode is {e.mode_now} now" if e.mode_now != "unknown" else \
+        "the keyboard is not found now, so whether gamepad mode is on cannot be seen"
+    if e.files:
+        out = "; the keyboard may be only partly changed, run the same command again to finish it" + (state and f"; {state}")
+    else:
+        out = "; no profile was changed" + (state and f", but {state}")
+    if "; nothing written" in msg:
+        return msg.replace("; nothing written", out)
+    return msg + out
+
+
 class PadOffGate(WriteGate):
-    """WriteGate that first switches gamepad mode off when it is on (PadOffSession.pad_off): a run stopped
-    or refused part-way then leaves the mode off, so every profile still types (M1 of
-    agent/review/reviewer-one-button.md)."""
+    """WriteGate that switches gamepad mode off when it is on (PadOffSession.pad_off), after the same checks: a run
+    refused by them has not touched the mode; one stopped or refused part-way leaves it off, so every profile still
+    types (M1 of an earlier review). The checks run again after the reconnect."""
     def __init__(self, conn, store, fids, pad, run=None):
         super().__init__(conn, store, fids, run)
         self.pad = pad
@@ -3005,6 +3127,7 @@ class PadOffGate(WriteGate):
     def __call__(self):
         first = not self.done
         if first and self.pad:
+            self.check()
             self.pad = False
             self.k.pad_off()
         note = super().__call__()
@@ -3137,6 +3260,7 @@ def layouts_on(k, plist):
     return out
 
 
+@tells_writes
 def setup_run(choice=None, store=None, progress=None):
     """The one action: Standard and Racing go where the proposal says (proposal) or where the user chose
     (choice: {"standard": N, "racing": M or None}, recorded in destinations.json until reset); every other profile
@@ -3208,7 +3332,7 @@ def setup_run(choice=None, store=None, progress=None):
                 pads = sorted(o["dest"], key=lambda q: LAYOUT_NAMES.index(o["dest"][q]))
                 work, quiet = plan_work(k, others, pads, o["dest"], raw[0], store, markers, size) if go else ({}, set())
                 # the user's choice holds until reset, also for a run cut short, and also when nothing is to be
-                # written (M2 of agent/review/reviewer-layouts.md); a record that could not be used goes (L1)
+                # written (M2 of an earlier review); a record that could not be used goes (L1)
                 note = (lambda: write_dest(store, choice)) if choice is not None else \
                     (lambda: clear_dest(store)) if where_to.get("stale") else None
                 if go and note:
@@ -3296,8 +3420,7 @@ def setup_run(choice=None, store=None, progress=None):
         clear_run(store)
     steps.close()
     o["steps"] = steps.log
-    pid = usb_pid()
-    o["mode_now"] = "on" if pid == PID_PAD else "off" if pid == PID_NORMAL else "unknown"
+    o["mode_now"] = mode_word()
     return o
 
 
@@ -3343,7 +3466,8 @@ def plan_work(k, others, pads, dest, phys, store, markers, size):
 def mode_switch(v, store):
     try:
         return set_mode(v, store)
-    except (RuntimeError, OSError):
+    except (RuntimeError, OSError) as e:
+        settled(PID_PAD if v else PID_NORMAL, e)     # the caller then says what the mode is (mode_word)
         return False
 
 
@@ -3562,7 +3686,8 @@ def run_sentence(o, words):
     out += game_sentence(o.get("game"), f"Switched off the {{x}} of the {GAME_MODE} on every profile, because "
                          "with {them} on the gamepad profiles respond badly; putting the keyboard back restores {them}.",
                          f"The {{x}} of the {GAME_MODE} could not be switched off, so the gamepad profiles may respond "
-                         f"badly while it is on. {words['setup_again']}.")
+                         "badly while it is on", f". {words['setup_again']}.",
+                         words["setup_again"][:1].lower() + words["setup_again"][1:])
     for p in sorted(o["far"]):
         out.append(f"On profile {p} ({fn_key(p)}) the analog keys may react only at the keyboard's normal distance, not at a "
                    f"light touch: this tool could not change that setting there.")
@@ -3581,11 +3706,19 @@ def run_sentence(o, words):
     return " ".join(out)
 
 
-def game_sentence(game, done, failed):
-    """[at most one sentence each] on what setup or reset did to Game Mode's own settings (game_set's result)."""
+def game_sentence(game, done, failed, tail, again):
+    """[at most one text each] on what setup or reset did to Game Mode's own settings (game_set's result). failed ends
+    with tail, the plain way on, or names the other program that was in the way, then again."""
+    if not game:
+        return []
+    other = game.get("other")
+    if other is not None:
+        who = f"Another program ({other}) is using the keyboard." if other else \
+            "Another program is using the keyboard, for example Web Hub in a browser."
+        tail = f". {who} Close it, then {again}."
     return [text.format(x=own_settings(game[key]), **({"them": "them", "are": "are"} if len(game[key]) > 1 else
-                                                      {"them": "it", "are": "is"}))
-            for key, text in (("done", done), ("failed", failed)) if game and game[key]]
+                                                      {"them": "it", "are": "is"})) + end
+            for key, text, end in (("done", done, ""), ("failed", failed, tail)) if game[key]]
 
 
 def racing_sentence(o, words):
@@ -3662,11 +3795,12 @@ def cmd_setup(choice=None, store=None, timing=False):
     return line + "".join("\n  " + t for t in timing_lines(o["steps"])) if timing else line
 
 
+@tells_writes
 def reset_run(store=None, progress=None):
     """Every profile this tool changed (changed_by_tool) goes back to its original backup, else to its copy as found,
     and one with a layout or with every key off that has no copy that types is made to type (put_back); then each
     profile is checked for whether it types (typing_states), which the result says; files of this tool that no profile names are
-    deleted; gamepad mode is switched off first, so that every profile types while the profiles go back.
+    deleted; gamepad mode is switched off first (once no other program is found: WriteGate.check), so that every profile types while the profiles go back.
     Game Mode's own settings go back to what setup found (game_back; a failure there is only named).
     An interrupted run no backup can put back is settled first (settle). progress(step, total, text) as in
     setup_run. -> dict ("steps": each step's seconds and packets)."""
@@ -3677,13 +3811,14 @@ def reset_run(store=None, progress=None):
     steps = Steps(progress, lambda: sent["before"] + (sent["k"].sent if sent["k"] else 0), 3)
     o["steps"] = steps.log
     if usb_pid() == PID_PAD:
+        with Session() as k:                     # another program is looked for before the mode is touched
+            WriteGate(k, store, profile_ctx(k, 1)["plist"], "reset").check()
         steps.total = 4
         steps("Switching gamepad mode off (the keyboard reconnects)")
         o["mode"] = "off" if mode_switch(0, store) else "not off"
         if o["mode"] == "not off":               # profiles put back while the mode is on would type nothing
-            pid = usb_pid()
-            o["mode_now"] = "on" if pid == PID_PAD else "off" if pid == PID_NORMAL else "unknown"
-            o["details"].append(f"gamepad mode did not switch off (keyboard now: {o['mode_now']}); nothing written")
+            o["mode_now"] = mode_word()
+            o["details"].append(f"the switch of gamepad mode failed (gamepad mode now: {o['mode_now']}); no profile written")
             steps.close()
             return o
     steps("Reading the keyboard")
@@ -3820,11 +3955,13 @@ def delete_orphans(k, plist, store, gate):
 def reset_sentence(o, words=CLI_WORDS):
     out = []
     r, found = o["restored"], o["found"] + o["plain"] + o["untyped"]
-    if o.get("mode_now"):                         # the mode did not switch off: nothing was written
-        state = {"on": "gamepad mode is still on and every profile is as it was",
-                 "off": "gamepad mode is off now, and every profile is as it was"}.get(
-                     o["mode_now"], "the keyboard is not found now, and every profile is as it was")
-        return f"Gamepad mode did not switch off, so no profile was put back: {state}; {words['again_back']}."
+    if o.get("mode_now"):                         # the switch of the mode failed: no profile was written
+        if o["mode_now"] == "off":                # it did after all, only its answer was lost
+            return f"Gamepad mode is off now, but no profile was put back yet; {words['again_back']}."
+        if o["mode_now"] == "unknown":
+            return f"The keyboard is not found now. Plug it in, then {words['again_back']}."
+        return ("Gamepad mode did not switch off, so no profile was put back: gamepad mode is still on and every "
+                f"profile is as it was; {words['again_back']}.")
     if o.get("unread"):
         out.append(f"{listed(o['unread'])} could not be read, so no profile was put back; unplug and replug the "
                    f"keyboard, then {words['again_back']}.")
@@ -3843,7 +3980,8 @@ def reset_sentence(o, words=CLI_WORDS):
     if o.get("since"):
         out.append(since_sentence(o["since"]))
     out += game_sentence(o.get("game"), f"The {{x}} of the {GAME_MODE} {{are}} back as before the setup.",
-                         f"The {{x}} of the {GAME_MODE} could not be put back; {words['again_back']}.")
+                         f"The {{x}} of the {GAME_MODE} could not be put back", f"; {words['again_back']}.",
+                         words["again_back"])
     left = [left_sentence(p, code, words["again_back"]) for p, code in o["left"]]
     typing = [typing_sentence(o["states"])]
     return " ".join(out + typing + left if out else left + typing)         # what was not done never without its reason
@@ -3860,12 +3998,12 @@ def cmd_reset(store=None):
     return ("OK " if reset_ok(o) else "FAIL ") + reset_sentence(o) + (" Details: " + "; ".join(tail) if tail else "")
 
 
-# ---------------------------------------------------------------- destinations (S4 of agent/research/design-layouts.md)
+# ---------------------------------------------------------------- destinations (S4 of the design notes)
 LAYOUT_NAMES = ("standard", "racing")            # the two shipped layouts, in the order setup writes them
 TITLE = {"standard": "Standard", "racing": "Racing"}
 DEST_FILE = "destinations.json"                  # the user's own choice (setup --standard/--racing); reset deletes it
 # The keyboard's default actuation settings (Web Hub's default primary file 28005, and all values of profiles 3 and 4,
-# which the owner never customized): (flag, distance in 0.1 mm) of every entry of each file; rapid trigger off.
+# which were never customized): (flag, distance in 0.1 mm) of every entry of each file; rapid trigger off.
 ACT_DEFAULT = {"primary": (1, 20), "secondary": (0, 30), "primary reset": (1, 19), "secondary reset": (0, 29)}
 # What makes a profile the user's own (custom_of), in words for status and the panel
 CUSTOM = {"keys": "key assignments", "keyoff": "keys switched off", "actuation": "actuation",
@@ -3880,7 +4018,7 @@ def layout_file(name):
 
 def actuation_ids(prof):
     """{name: file id} of a profile's actuation files: primary (offset 24), secondary (26), and after the name the
-    primary reset, secondary reset and rapid-trigger files (agent/research/webhub-protocol.md). Absent: 0."""
+    primary reset, secondary reset and rapid-trigger files (the research notes). Absent: 0."""
     f = lambda o: int.from_bytes(prof[o:o + 2], "little") if o + 2 <= len(prof) else 0
     ne = 33 + f(30) if len(prof) >= 32 else len(prof)
     return {"primary": f(24), "secondary": f(26), "primary reset": f(ne), "secondary reset": f(ne + 2),
@@ -3993,7 +4131,7 @@ def is_analog(remap):
 
 def since_files(k, ctx, files):
     """A profile this tool changed, as putting it back should leave it: its original (files: the backup from before
-    this tool changed it) with every change made outside this tool since (M1 of agent/review/reviewer-layouts.md)
+    this tool changed it) with every change made outside this tool since (M1 of an earlier review)
     -> {fid: bytes}, what put_back writes and original_custom judges; None when the two cannot be told apart safely
     (put_back then leaves the profile as it is). Only reads; Refused when a read gives no clean answer.
     Taken from the original, because this tool changes exactly these (apply_one, typing_one): the profile file's
@@ -4125,7 +4263,7 @@ def layout_targets(name):
 
 
 # The layouts of earlier versions, so that a profile that carries one stays that layout's profile (M1 of
-# agent/review/layouts-and-panel-reviewer.md). A change of layouts/*.json adds the version it replaces here.
+# an earlier review). A change of layouts/*.json adds the version it replaces here.
 LAYOUT_V1 = dict(w="ls_up", a="ls_left", s="ls_down", d="ls_right", i="rs_up", j="rs_left", k="rs_down", l="rs_right",
                  lshift="lt", semicolon="rt", space="a", enter="a", backspace="b", r="y", f="x", c="b", q="lb", e="rb",
                  lctrl="ls_click", m="rs_click", tab="back", esc="start", lwin="guide", rshift="dpad_up",
@@ -4225,7 +4363,7 @@ def read_dest(store):
 
 
 def dest_problem(k, plist, chosen):
-    """Why a recorded choice cannot be used now (L1 of agent/review/reviewer-layouts.md: checked on every use, by the
+    """Why a recorded choice cannot be used now (L1 of an earlier review: checked on every use, by the
     rules a new choice meets, check_choice), or None. Only reads."""
     std, rac = chosen["standard"], chosen["racing"]
     for v in (std, rac):
@@ -4250,7 +4388,7 @@ def proposal(k, plist, store, markers=None):
     "custom": {profile: [CUSTOM codes]} for every profile, "on": {profile: layout name it carries now}}.
     The proposal: a profile of 2..n that carries Standard (Racing) of this tool, of any version (layout_kin), keeps it
     when its original (the backup from before this tool changed it) is free, also when the user changed it in other
-    software since (B4 of agent/review/frontend-layouts-2.md: that change is kept, the layout stays), and so does one
+    software since (B4 of an earlier review: that change is kept, the layout stays), and so does one
     on which writing it was interrupted, or that has no copy from before, unless an assignment of the user's is on a key
     of the layout now (layout_key_taken); otherwise Standard goes on the first free profile of 2..n, Racing on the next
     (a profile with own key settings is never chosen as a new destination). When only Racing has a profile, neither is
@@ -4478,9 +4616,9 @@ def run(a):
     if c == "status":
         return cmd_status(a.profile)
     if c in ("on", "off"):
-        return cmd_onoff(1 if c == "on" else 0)
+        return cmd_switch(c == "on")
     if c == "webhub":
-        return cmd_webhub()
+        return cmd_switch(False, True)
     if c == "toggle":
         return cmd_toggle(a.notify)
     if c == "keys":
@@ -4507,10 +4645,10 @@ def main(argv):
         return e.code if isinstance(e.code, int) else 2
     try:
         msg = run(a)
-    except (Refused, Busy, NoAccess, NotFound, Interrupted, bp.Unreadable, osplat.Unsupported) as e:
-        msg = f"FAIL {e}"
+    except (Refused, Busy, NoAnswer, NoAccess, NotFound, Interrupted, bp.Unreadable, osplat.Unsupported) as e:
+        msg = with_writes(f"FAIL {e}", e)
     except Exception as e:
-        msg = f"FAIL {type(e).__name__}: {e}"
+        msg = with_writes(f"FAIL {type(e).__name__}: {e}", e)
     print("gamepad:", msg)
     return 0 if msg.startswith("OK") else 1
 

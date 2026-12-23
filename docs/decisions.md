@@ -408,3 +408,18 @@ Newer records are added at the end; a replaced record is marked superseded, not 
   `reset` command around that step was run only against a simulated keyboard.
 - Reopen when: the gamepad layouts still respond badly in Game Mode after setup, a firmware version treats these settings
   differently, or the user wants Game Mode's own press depth back on typing profiles while the setup is on.
+
+## 22. A failure message says what is known about the keyboard
+- Status: accepted (the coordinator's decision, 2026-12-23, after the user asked to look into the Web Hub button's
+  message); extends record 5.
+- Context: found by review and tests on a simulated keyboard: the panel could say "not switched" or "Nothing was
+  written." although gamepad mode had been switched off or writes had been sent, and every failed session start was
+  called busy.
+- Decision: after a failed switch the mode is read back and the message says it, or that it could not be confirmed; a
+  switch that landed counts as done. "Nothing was written" is said only when no write was sent. Another program is
+  blamed only when one is found; otherwise the keyboard "does not answer". `setup` and `reset` look for another program
+  before they switch the mode.
+- Options considered: keep the fixed failure sentences (rejected: they can be false).
+- Consequences: one more read after a failure and one more check before the switch. Tested on a simulated keyboard
+  only. A setup that loses the keyboard between two profiles may still word this less exactly.
+- Reopen when: a message is seen to disagree with the keyboard.

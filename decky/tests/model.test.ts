@@ -163,7 +163,7 @@ test("where the layouts go: the proposal, else the pick not yet sent, in the bac
   assert.equal(destinationLine({ ...modeOff, setup: { ...modeOff.setup!, layouts: { "5": "standard", "4": "racing" } } }, null),
     prop34.line);
   assert.equal(destinationLine({ ...modeOff, interrupted: [{}] }, null), prop34.line);    // half-written: not "is on"
-  // shown in every state the keyboard can be set up from, also once set up (the owner's "option to manually change")
+  // shown in every state the keyboard can be set up from, also once set up (an option to change by hand)
   assert.equal(showDestination(fresh, null), true);
   assert.equal(showDestination(setUp, null), true);
   assert.equal(showDestination(oneFreeSet, null), true);
@@ -246,7 +246,7 @@ test("progress: Step k of n with the backend's step text; the bar fills by steps
   assert.deepEqual(messageLine(fresh, null, { ok: false, message: "The setup stopped half-way." }),
     { text: "The setup stopped half-way.", warn: true });
   assert.equal(messageLine(fresh, null, null), null);
-  // busy decides; the step text is only shown (L4 of agent/review/backend-layouts-2.md)
+  // busy decides; the step text is only shown (L4 of an earlier review)
   assert.equal(jobEnded({ busy: false }, null), true);
   assert.equal(jobEnded({ busy: true }, null), false);
   assert.equal(jobEnded({ busy: false }, "setup"), false);    // this panel's own call ends with its reply
@@ -256,7 +256,7 @@ test("progress: Step k of n with the backend's step text; the bar fills by steps
 test("the Change dialog: each profile free or the user's own; Racing may be none; one profile cannot take both", () => {
   assert.deepEqual(profileOptions(prop34, false).map((o) => o.label),
     ["1 - free", "2 - your own key settings, kept in a backup", "3 - free", "4 - free", "5 - free"]);
-  // profiles the setup leaves as they are (backend dd7938d): said so, not "kept in a backup"
+  // profiles the setup leaves as they are : said so, not "kept in a backup"
   assert.deepEqual(profileOptions({ ...prop34, custom: { "1": "changed outside this tool since this tool changed it",
     "3": "changed by this tool earlier, no copy from before", "4": "could not be read" } }, false).map((o) => o.label),
     ["1 - left as it is: changed outside this tool since", "2 - free", "3 - left as it is: no copy from before",

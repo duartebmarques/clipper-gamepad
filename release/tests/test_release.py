@@ -110,6 +110,43 @@ class Review2Fixes(unittest.TestCase):
         self.assertTrue(refused(b"by Devname."))
         self.assertTrue(refused(b"short@example.invalid"))   # the short name's e-mail stays refused
 
+    def public_patterns(self):
+        """Deny patterns of a source repository whose origin is a private sibling of the public one."""
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_AUTHOR_NAME": "Devname", "GIT_AUTHOR_EMAIL": "dev@example.invalid",
+               "GIT_COMMITTER_NAME": "Devname", "GIT_COMMITTER_EMAIL": "dev@example.invalid"}
+        for args in (["init", "-q"], ["remote", "add", "origin", "https://github.com/someowner/tool-private.git"],
+                     ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + os.devnull,
+                      "commit", "-q", "--allow-empty", "-m", "c"]):
+            subprocess.run(["git", "-C", self.d, *args], check=True, env=env)
+        for p in (mock.patch.object(release, "PUBLIC_URL", "https://github.com/someowner/tool"),
+                  mock.patch.object(release, "DENY_GENERIC", os.devnull)):
+            p.start()
+            self.addCleanup(p.stop)
+        return release.private_values(self.d)
+
+    def test_the_public_address_and_paths_under_it_pass(self):
+        patterns = self.public_patterns()
+        for text in (b"https://github.com/someowner/tool", b"see https://github.com/someowner/tool.\n",
+                     b"[Issues](https://github.com/someowner/tool/issues)",
+                     b"https://github.com/someowner/tool/releases/tag/v1.0.0", b"<https://github.com/someowner/tool#a>"):
+            with self.subTest(text=text):
+                self.assertEqual(release.private_hits(patterns, text), [])
+
+    def test_the_owner_elsewhere_and_the_source_repository_stay_refused(self):
+        patterns = self.public_patterns()
+        for text in (b"by someowner", b"github.com/someowner/tool", b"https://github.com/someowner",
+                     b"https://github.com/someowner/other", b"https://github.com/someowner/tools",
+                     b"https://github.com/someowner/tool.git", b"https://github.com/someowner/tool-private",
+                     b"https://github.com/someowner/tool-private.git", b"clone tool-private",
+                     b"https://github.com/someowner/tool/tree/tool-private",
+                     b"https://github.com/someowner/tool and someowner"):
+            with self.subTest(text=text):
+                self.assertNotEqual(release.private_hits(patterns, text), [])
+
+    def test_the_public_address_is_this_product(self):
+        self.assertRegex(release.PUBLIC_URL, r"^https://github\.com/[^/]+/clipper-gamepad$")
+
     def test_version_must_be_the_whole_string(self):
         self.assertIsNotNone(release.VERSION_RE.fullmatch("1.2.3"))
         self.assertIsNone(release.VERSION_RE.fullmatch("\u0661.2.3"))

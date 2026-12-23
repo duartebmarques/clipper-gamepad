@@ -52,6 +52,12 @@ def check_packet(cmd, data, open_fid=None, writable=frozenset()):
         raise Rejected(f"command {cmd:#x} not allowed")
 
 
+# Packets of this process that change the keyboard, over all sessions, counted in Kb.tx before they are sent (one whose
+# reply or connection is lost may have landed); a run compares them before and after (gamepad.tells_writes).
+# files: create, delete, write; props: SET (operating mode, gamepad mode, Game Mode's settings).
+WRITES = {"files": 0, "props": 0}
+
+
 class Kb:
     TIMEOUT = 0.6               # seconds to wait for the reply to one packet
     LISTEN = 0.3                # seconds listen() waits for other programs' packets before the first write
@@ -93,7 +99,7 @@ class Kb:
     def seen(self, r):
         """Count a packet that is not for us: a reply in another session (its id is neither 0 nor ours).
         On hidraw every program that has the interface open gets every reply, so this shows another
-        program talking to the keyboard (Web Hub in a browser polls with its own session, STATUS 2026-12-12)."""
+        program talking to the keyboard (Web Hub in a browser polls with its own session, observed 2026-12-12)."""
         if r is not None and len(r) > 3 and r[2] not in (0, self.sid):
             self.foreign += 1
 
@@ -117,6 +123,10 @@ class Kb:
         timeout = self.TIMEOUT if timeout is None else timeout
         self.sent += 1
         self.drain()
+        if cmd in (C_CREATE, C_DELETE, C_WBEGIN, C_WCHUNK):
+            WRITES["files"] += 1
+        elif cmd == C_SET:
+            WRITES["props"] += 1
         self._t.write(packet(self.sid, cmd, data))
         t, late = time.time(), False
         while not late:
@@ -131,6 +141,7 @@ class Kb:
         rnd = os.urandom(4)
         r = self.tx(C_SESSION, [1, *rnd, 0])
         if not (r and r[4] == 0 and r[5:9] == rnd):
+            self.foreign += 1 if r else 0       # an answer, but to another program's session start
             raise RuntimeError(f"session start failed: {r}")
         self.sid = r[9]
         return self.sid
@@ -265,7 +276,7 @@ R_KEYBOARD, R_GAMEPAD = 1, 5                  # remap types: KEYBOARD_KEYS, GAME
 
 def remap_file(rtype, value):
     """Remap file for one target. Type 5 (GAMEPAD_BUTTON): the gamepad control code as LE16.
-    Type 1 (KEYBOARD_KEYS): a count and that many HID usage ids: one (observed: the user's 28046 = `... 01 52`, Up), or
+    Type 1 (KEYBOARD_KEYS): a count and that many HID usage ids: one (observed: a user's remap file = `... 01 52`, Up), or
     for a tuple of two, a modifier and a key pressed together, `... 02 e0 1f` = left Ctrl + 2 (from the format as Web
     Hub's code has it; a count of 2 was not yet seen on the keyboard)."""
     head = bytes([0x6e, 0x07, rtype, 0, 0, 0, 0, 0])
@@ -279,7 +290,7 @@ def remap_file(rtype, value):
 
 def lighting_effects(b):
     """Effect file ids of a lighting list file: `69 6c`, count LE16, then per layer [flags, 0, effect file id LE16]
-    (agent/research/lighting.md); [] for bytes of another form."""
+    (the research notes); [] for bytes of another form."""
     if b is None or b[:2] != b"\x69\x6c":
         return []
     n = int.from_bytes(b[2:4], "little")

@@ -25,6 +25,7 @@ PROFILE_KEYS = "QWERT"                  # Fn+Q..Fn+T select profiles 1-5 on the 
 # speaks to a Steam Deck user, so every message the panel shows is written here (or in decky/src).
 MSG_ABSENT = "Keyboard not found. Plug it in."
 MSG_IO = "Could not talk to the keyboard. Replug it."
+MSG_NO_ANSWER = "The keyboard does not answer. Replug it, then try again."
 MSG_SESSION = "Another program is using the keyboard, for example Web Hub in a browser. Close it."
 MSG_OTHER = "Another program ({}) is using the keyboard; this panel leaves it alone until it is done."
 MSG_GONE = ("The keyboard did not come back, so Gamepad mode may be on or off. Replug the keyboard; the "
@@ -34,7 +35,11 @@ MSG_PAD_OFF = "Gamepad mode off: profiles without a gamepad layout type."
 MSG_PAD_UNSURE = "Gamepad mode is on, but whether the other keys type in it could not be checked. Try again."
 # (the status line above it says that gamepad mode is off)
 MSG_WEB_HUB = "Now " + gamepad.WEB_HUB.format(off="", back='press "Set up the gamepad profiles"')
-MSG_WEB_HUB_FAILED = "Gamepad mode did not switch off, so Web Hub does not find the keyboard. Try again."
+MSG_WEB_HUB_FAILED = "Gamepad mode is still on, so Web Hub does not find the keyboard. Try again."
+MSG_WEB_HUB_UNSURE = "Whether Gamepad mode is off could not be confirmed. Try again."
+MSG_STILL_ON = "Gamepad mode did not switch off; it is still on. Try again."
+MSG_STILL_OFF = "Gamepad mode did not switch on; it is off. Try again."
+MSG_PAD_SILENT = "Gamepad mode is on, but the other keys do not type in it. Try again."
 MSG_NO_LAYOUTS = "No layouts installed. Reinstall the plugin."
 CYCLE_FAILED = "gamepad mode cycle failed"   # tools/gamepad.py cycle_if_pad: the write itself landed
 HALF_WAY = "stopped half-way"                # tools/gamepad.py interrupted(): a write stopped after it began
@@ -42,8 +47,8 @@ CUT_OFF = "may be cut off"                   # interrupted(): a file rewritten i
 OTHER_PROGRAM = "another program was talking to the keyboard"
 NO_BACKUP_LEFT = "changed by this tool, no backup from before"   # cmd_typing's "left alone" reason
 # What a failed action did to the keyboard, as far as the tool tells (W4). cmd_backup only reads the
-# keyboard and writes its folder last; set_mode swallows OSError after open, so whatever escapes it came
-# before the mode write; a Refused stops a command before it changes anything (gamepad.Refused).
+# keyboard and writes its folder last; a Refused stops a command before it changes anything (gamepad.Refused).
+# An error of the mode switch does not tell whether the switch landed: after_switch reads the keyboard.
 NOT_SAVED = "No backup was saved; the keyboard was not changed."
 NOT_SWITCHED = "Gamepad mode was not switched."
 UNCHANGED = "Nothing on the keyboard was changed."
@@ -380,12 +385,7 @@ def set_mode_sync(on):
                 return done
     if outcome(gamepad.cmd_onoff(1 if on else 0)) == "ok":
         return done
-    pid = gamepad.usb_pid()
-    if pid is None:
-        return {"ok": False, "message": MSG_GONE}
-    if on and pid == gamepad.PID_PAD:
-        return {"ok": False, "message": MSG_PAD_UNSURE}
-    return {"ok": False, "message": f"The keyboard did not switch; it is still in {mode_of(pid)} mode. Try again."}
+    return after_switch(set_mode_sync, on)
 
 
 def web_hub_sync():
@@ -395,7 +395,29 @@ def web_hub_sync():
         return {"ok": False, "message": MSG_ABSENT}
     if outcome(gamepad.cmd_webhub()) == "ok":
         return {"ok": True, "message": MSG_WEB_HUB}
-    return {"ok": False, "message": MSG_GONE if gamepad.usb_pid() is None else MSG_WEB_HUB_FAILED}
+    return after_switch(web_hub_sync)
+
+
+def after_switch(fn, on=False, e=None):
+    """The result of a mode switch (set_mode_sync, web_hub_sync) that failed, from what the keyboard reads now
+    (gamepad.switch_state). It landed after all: the success message. e: the error that stopped it, None when the tool
+    reported the failure."""
+    hub = fn is web_hub_sync
+    state = gamepad.switch_state(on, hub, e)
+    if state == "done":
+        return {"ok": True, "message": MSG_WEB_HUB if hub else MSG_PAD_ON if on else MSG_PAD_OFF}
+    if state == "gone":
+        return {"ok": False, "message": MSG_GONE}
+    fact = {"stayed": MSG_WEB_HUB_FAILED if hub else MSG_STILL_OFF if on else MSG_STILL_ON,
+            "unread": MSG_PAD_UNSURE if on else MSG_WEB_HUB_UNSURE, "silent": MSG_PAD_SILENT}[state]
+    if e is None:
+        return {"ok": False, "message": fact}
+    cause = busy_text(str(e)) if isinstance(e, gamepad.Busy) else MSG_NO_ANSWER if isinstance(e, gamepad.NoAnswer) else \
+        MSG_IO if isinstance(e, (OSError, RuntimeError, gamepad.Refused)) else \
+        f"Unexpected error ({type(e).__name__}); details are in the Decky log."
+    if cause == MSG_NO_ANSWER:
+        fact = fact.removesuffix(" Try again.")      # said already
+    return {"ok": False, "message": f"{cause} {fact}"}
 
 
 def backup_sync(profile):
@@ -792,8 +814,8 @@ def after_failure(fn, args, refused=False):
     of it began; a marker means it may be partly changed (the status warning then names it)."""
     if fn is backup_sync:
         return NOT_SAVED
-    if fn in (set_mode_sync, web_hub_sync):
-        return NOT_SWITCHED
+    if fn in (set_mode_sync, web_hub_sync):       # an argument refused; every other failure: after_switch
+        return NOT_SWITCHED if refused else ""
     if fn not in (apply_sync, restore_sync, typing_sync, clear_sync, setup_sync, reset_sync):
         return ""
     if refused or fn is clear_sync:
@@ -819,12 +841,39 @@ def with_fact(msg, fn, args, refused=False):
     return f"{msg} {fact}" if fact and fact not in msg else msg
 
 
+def with_writes(msg, e, fn):
+    """msg, true about what a failed setup or reset had sent to the keyboard by then (gamepad.tells_writes): "nothing"
+    stays only when it sent no write."""
+    if not (getattr(e, "files", False) or getattr(e, "sets", False)):
+        return msg
+    again = 'press "Put the keyboard back as it was" again' if fn is reset_sync else "press the button again"
+    out = f"The keyboard may be only partly changed; {again} to finish it." if e.files else "No profile was changed."
+    state = "" if e.mode_now is None else f" Gamepad mode is {e.mode_now} now." if e.mode_now != "unknown" else \
+        " The keyboard is not found now, so whether Gamepad mode is on cannot be seen."
+    for claim in ("Nothing was written.", UNCHANGED):
+        if claim in msg:
+            return msg.replace(claim, out + state)
+    return msg                                    # it names the profile already (after_failure)
+
+
 def guarded(fn, *args):
     """Run fn; any error becomes {"ok": False, "message": <a sentence for the panel>}; details go to the log.
-    A failed action also says what it did to the keyboard (after_failure)."""
+    A failed action also says what it did to the keyboard (after_switch, after_failure, with_writes)."""
     try:
         return fn(*args)
-    except gamepad.Refused as e:
+    except Exception as e:  # noqa: BLE001 - the panel must get a message, never a crash
+        if fn in (set_mode_sync, web_hub_sync) and not isinstance(e, BadArg):
+            decky.logger.exception("clipper-gamepad: %s failed", fn.__name__)
+            return after_switch(fn, *args, e=e)
+        r = failed(e, fn, args)
+        return dict(r, message=with_writes(r["message"], e, fn))
+
+
+def failed(e, fn, args):
+    """guarded's result for the error e of fn(*args)."""
+    try:
+        raise e
+    except gamepad.Refused:
         decky.logger.warning("clipper-gamepad: %s refused: %s", getattr(fn, "__name__", fn), e)
         if gamepad.usb_pid() is None:
             return {"ok": False, "message": with_fact(MSG_ABSENT, fn, args, True)}
@@ -835,7 +884,7 @@ def guarded(fn, *args):
             return {"ok": False, "message": with_fact(str(e), fn, args, True)}
         return {"ok": False, "message": with_fact("A safety check stopped it (details are in the Decky log).",
                                                   fn, args, True)}
-    except gamepad.Interrupted as e:              # a write stopped after it began: the profile may be half changed
+    except gamepad.Interrupted:                   # a write stopped after it began: the profile may be half changed
         decky.logger.error("clipper-gamepad: %s interrupted: %s", getattr(fn, "__name__", fn), e)
         m = re.match(r"(\w+) of profile (\d) " + HALF_WAY, str(e))
         if not m:
@@ -844,13 +893,14 @@ def guarded(fn, *args):
         n = int(m.group(2))
         return {"ok": False, "interrupted": True, "profile": n,
                 "message": " ".join(interrupted_text(m.group(1), n, OTHER_PROGRAM in str(e), CUT_OFF in str(e)))}
-    except (OSError, RuntimeError) as e:
+    except (OSError, RuntimeError):
         decky.logger.exception("clipper-gamepad: %s failed", getattr(fn, "__name__", fn))
         if isinstance(e, gamepad.Busy):           # another program holds the keyboard: nothing written
             t = busy_text(str(e))
             return {"ok": False, "message": t if "Nothing was written" in t else with_fact(t, fn, args)}
-        return {"ok": False, "message": with_fact(MSG_ABSENT if gamepad.usb_pid() is None else MSG_IO, fn, args)}
-    except Exception as e:  # noqa: BLE001 - the panel must get a message, never a crash
+        return {"ok": False, "message": with_fact(MSG_ABSENT if gamepad.usb_pid() is None else
+                                                  MSG_NO_ANSWER if isinstance(e, gamepad.NoAnswer) else MSG_IO, fn, args)}
+    except Exception:  # noqa: BLE001 - the panel must get a message, never a crash
         decky.logger.exception("clipper-gamepad: %s failed", getattr(fn, "__name__", fn))
         return {"ok": False, "message": with_fact(f"Unexpected error ({type(e).__name__}); details are in the Decky "
                                                   "log.", fn, args)}

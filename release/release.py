@@ -33,6 +33,9 @@ REPO = os.path.dirname(HERE)
 NAME = "clipper-gamepad"
 VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")   # use fullmatch: "1.2.3\n" must fail
 WORK_MARKER = ".release-work"   # written into every --work folder this tool creates
+# The one address in exported files that may name the repository owner: itself and paths under it, nothing that only
+# begins like it (another repository, a suffix).
+PUBLIC_URL = "https://github.com/duartebmarques/clipper-gamepad"
 MIN_NAME = 3   # a shorter author name identifies nobody and matches ordinary text; e-mails are always checked
 
 STAGED_IMPORT = r'''
@@ -337,6 +340,9 @@ def private_values(repo):
         if owner:
             vals.append(("repository owner", re.compile(rb"(?<![A-Za-z0-9])" + re.escape(owner.group(1).encode())
                                                         + rb"(?![A-Za-z0-9])", re.I)))
+        repo_name = re.search(r"([^/:]+?)(\.git)?/?$", url).group(1)
+        if repo_name != PUBLIC_URL.rsplit("/", 1)[1]:     # the source repository is another one than the public one
+            vals.append(("source repository name", re.compile(re.escape(repo_name.encode()), re.I)))
     home = os.path.expanduser("~")
     if home and home != "/":
         vals.append(("home folder", re.compile(re.escape(home.encode()))))
@@ -346,6 +352,13 @@ def private_values(repo):
             if line:
                 vals.append((f"generic pattern {line}", re.compile(line.encode())))
     return vals
+
+
+def private_hits(patterns, data):
+    """(line number, kind) of every private value in a file's bytes; the public address is not one."""
+    allowed = re.escape(PUBLIC_URL.encode()) + rb"(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])"
+    data = re.sub(allowed, b"<public address>", data)
+    return [(data.count(b"\n", 0, m.start()) + 1, kind) for kind, rx in patterns for m in rx.finditer(data)]
 
 
 def parse_author(text):
@@ -388,9 +401,7 @@ def export(dest, author_text, allow_dev_author=False):
         for kind, rx in patterns:
             if rx.search(dst.encode()):
                 found.append(f"{dst} (name) {kind}")
-            for m in rx.finditer(data):
-                line_no = data.count(b"\n", 0, m.start()) + 1
-                found.append(f"{dst}:{line_no} {kind}")
+        found.extend(f"{dst}:{line_no} {kind}" for line_no, kind in private_hits(patterns, data))
     if found:
         raise ReleaseError("export refused: private or identifying text in the files (values not printed):\n  "
                            + "\n  ".join(found[:20]) + (f"\n  ... {len(found)} in all" if len(found) > 20 else ""))

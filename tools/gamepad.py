@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bragi_proto as bp
 import osplat
 
-VERSION = "0.3.1"                               # same as decky/package.json (a test checks it)
+VERSION = "0.3.2"                               # same as decky/package.json (a test checks it)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.abspath(__file__)
 

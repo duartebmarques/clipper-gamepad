@@ -27,8 +27,8 @@ Download from the [Releases page](https://github.com/duartebmarques/clipper-game
 
 | You have | Download |
 |---|---|
-| A Steam Deck with Decky Loader | `clipper-gamepad-decky-0.3.1.zip` (the zip holds its own README) |
-| A Linux PC, a laptop, or a Steam Deck in Desktop Mode | `clipper-gamepad-linux-0.3.1.tar.gz` (command line, below) |
+| A Steam Deck with Decky Loader | `clipper-gamepad-decky-0.3.2.zip` (the zip holds its own README) |
+| A Linux PC, a laptop, or a Steam Deck in Desktop Mode | `clipper-gamepad-linux-0.3.2.tar.gz` (command line, below) |
 
 Steam Deck: in Decky Loader turn on Developer mode (Settings > General), then Settings > Developer > Install
 Plugin from ZIP File. In Steam's Gaming Mode, open Quick Access, choose **Clipper Gamepad** and press
@@ -41,8 +41,8 @@ Fn+Q to Fn+T has not been checked on the keyboard yet. Set up with an earlier ve
 Python 3 is all you need; there is no driver to install.
 
 ```
-tar xzf clipper-gamepad-linux-0.3.1.tar.gz
-cd clipper-gamepad-linux-0.3.1
+tar xzf clipper-gamepad-linux-0.3.2.tar.gz
+cd clipper-gamepad-linux-0.3.2
 python3 gamepad.py setup
 ```
 

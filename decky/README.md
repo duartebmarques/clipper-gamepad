@@ -21,7 +21,7 @@ device configuration can always go wrong.
 The plugin zip is on the [Releases page](https://github.com/duartebmarques/clipper-gamepad/releases).
 
 1. In Decky Loader, open Settings > General and turn on Developer mode.
-2. Open Settings > Developer > Install Plugin from ZIP File and choose `clipper-gamepad-decky-0.3.1.zip`.
+2. Open Settings > Developer > Install Plugin from ZIP File and choose `clipper-gamepad-decky-0.3.2.zip`.
 3. In Steam's Gaming Mode, open Quick Access, then **Clipper Gamepad**. No terminal and no Node.js are needed.
 
 ## Use

@@ -1,6 +1,6 @@
 {
   "name": "clipper-gamepad",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Quick Access panel for the analog gamepad mode of the Corsair Clipper Pro Mini 60 HE",
   "type": "module",
   "scripts": {

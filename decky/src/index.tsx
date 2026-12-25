@@ -146,8 +146,8 @@ function Keyboard({ layout, board }: { layout: Layout; board: "ansi" | "iso" }) 
   const caps = keyCaps(layout, board);
   const W = HALF_UNITS * UNIT, CAPTION = 8, GAP = 5, H = CAPTION + ROWS * ROW_H;
   return (
-    <svg viewBox={`0 0 ${W} ${2 * H + GAP}`} width="100%" role="img" data-role="keyboard"
-      aria-label={`${layout.title} layout`} style={{ display: "block" }}>
+    <svg viewBox={`0 0 ${W} ${2 * H + GAP}`} role="img" data-role="keyboard"
+      aria-label={`${layout.title} layout`} style={{ display: "block", width: "100%", height: "auto" }}>
       {(["left", "right"] as const).map((half, i) => {
         const top = i * (H + GAP);
         return (
@@ -293,7 +293,8 @@ function Content() {
         </Field>
       </PanelSectionRow>
       <PanelSectionRow>
-        <Field bottomSeparator="none" childrenLayout="below" padding="compact">
+        {/* not a Field: Steam draws a bare svg inside one as an icon, 1em high (its CSS; seen in 0.3.1) */}
+        <div style={{ padding: "4px 0" }}>
           {lays?.ok && first ? (
             <>
               <div data-role="layout-title" style={HEADING}>{first.title} layout</div>
@@ -310,7 +311,7 @@ function Content() {
               )}
             </>
           ) : <div style={{ fontSize: 12, color: DIM }}>{lays ? lays.message || NO_PICTURE : ""}</div>}
-        </Field>
+        </div>
       </PanelSectionRow>
       {showControls(status, job) && (
         <PanelSectionRow>

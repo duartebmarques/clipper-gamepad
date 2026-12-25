@@ -10,6 +10,14 @@ Tested on one keyboard and one firmware only (Clipper Pro Mini 60 HE, firmware 2
 
 ## Changed in @VERSION@
 
+- Steam Deck plugin: the picture of the keyboard with the gamepad layouts fills the width of the panel. In 0.3.1 Steam
+  drew it about as small as an icon, too small to read. Measured with Steam's own components in Desktop Mode: 11 x 16
+  pixels before, 268 x 374 now. The panel is taller, so its lower buttons may need a scroll. The new size has not been
+  looked at in Gaming Mode yet.
+- Nothing else changed in how the plugin or the command line works.
+
+## Changed in 0.3.1
+
 - When something fails, the message now says what is known about the keyboard: for **Use Corsair Web Hub**, `on`,
   `off` and `toggle`, the setup and the put-back. In the cases fixed here it no longer says that nothing was changed or
   written after sending a write, and it blames another program only when one was found. A few rare cases remain when an
@@ -55,8 +63,7 @@ The sticks on the Xbox-style interface: the owner reports that they work and mov
 recording was made).
 
 Not yet seen: whether Steam opens Quick Access on left Alt; Guide; the buttons A, B, X, Y, Start and Select;
-`reset` on this build; and the panel inside Steam, including its Web Hub button and the way
-back from it.
+`reset` on this build; and, inside Steam, the panel's picture at its new size, its Web Hub button and the way back from it.
 
 An earlier test version ran on the keyboard on 13 December 2026, with typing, analog values and Fn switching recorded,
 and the author played a racing game with it from the Steam panel.

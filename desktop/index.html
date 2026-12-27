@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Clipper Gamepad</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'">
+<style>
+html{background:#0e141b;color-scheme:dark}
+body{margin:0;font-family:"Motiva Sans","Noto Sans",system-ui,sans-serif;overflow-wrap:anywhere}
+/* Everything (dialogs too) is enlarged with the window. A narrow window: the panel is laid out 340 px wide, about as in
+   Steam's menu, and grows until it is as wide as the window, or until its first 540 px, down to the picture's end, are as
+   high as it. A wide one: up to 1000 px wide, which makes the panel draw the whole keyboard, and all of it, about 610 px
+   high, fits. A short window scrolls instead of making the text smaller than 1.1 times. main.js opens it at 1000 : 610. */
+#root{zoom:max(1.1,min(100vw / 340px,100vh / 540px));max-width:340px;margin:0 auto;padding:6px 0;box-sizing:border-box}
+@media (min-width:760px){#root{zoom:max(1.1,min(100vw / 1000px,100vh / 610px));max-width:1000px}
+  /* the buttons below the picture stand side by side, together as wide as it */
+  #root>div{display:flex;flex-wrap:wrap;column-gap:12px}
+  #root>div>[data-role=row]{flex:0 0 100%;min-width:0}
+  #root>div>[data-role=row]:has(>[data-asked]>[data-role=item-button]){flex:1 1 30%}}
+/* the button to press: blue, and always in view, at the lower edge while its place is below that; the text on top stays in
+   view while a job runs or its failure stands */
+[data-asked=true] button:enabled{background:#1a73cf!important}
+[data-role=row]:has([data-asked=true]>[data-role=item-button]){position:sticky;bottom:0;background:linear-gradient(transparent,#0e141b 6px)}
+@media (min-width:760px){#root>div:has([data-asked=true]>[data-role=item-button])>[data-role=row]:has(>[data-asked]>[data-role=item-button]){
+  position:sticky;bottom:0;background:linear-gradient(transparent,#0e141b 6px);box-shadow:-12px 6px #0e141b}}      /* with those beside it */
+[data-role=row]:has([data-hold=true]){position:sticky;top:0;background:linear-gradient(#0e141b calc(100% - 6px),transparent)}
+html{scroll-padding-bottom:max(60px,10vh)}
+html:has([data-hold=true]){scroll-padding-top:30vh}
+button,select{font-family:inherit;cursor:pointer}
+button:disabled,select:disabled{cursor:default}
+button:enabled:hover,select:enabled:hover{filter:brightness(1.2)}
+:focus-visible{outline:2px solid #fff;outline-offset:0}
+dialog::backdrop{background:#000000b0}
+</style></head>
+<body><div id="root"></div><script src="page.js"></script></body></html>

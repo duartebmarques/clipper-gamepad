@@ -133,6 +133,7 @@ The keyboard's own Game Mode, not Steam's. All of these are keyboard-wide proper
 Key depth drives the analog value smoothly from the actuation point to full press.
 The analog output starts at the key's primary actuation point (profile file offset 24 names that
 file: 3 header bytes (byte 2 = the entry count in the files seen), then `[key index][flags][distance in 0.1 mm]` per key;
+the keyboard's own default lists 68 keys, Web Hub writes 62 when a distance is changed there (27 December 2026);
 observed 2026-12-13: 2.0 mm wasted the first half of the travel, 0.2 mm used all of it, by the user's
 account of a test on W, A, S and D; a pad log cannot show the depth). The allowed range is 0.2-3.8 mm (inferred from our notes, not tested). 
 `apply` writes 0.2 mm (byte value 2) for the keys mapped to analog controls and
@@ -162,8 +163,8 @@ tool does not write them.
   layer) are never written or deleted, whatever their id. Web Hub allocates the lowest free id from 28000 upward (read in its code), so a
   high range is reached last.
 - Without the tool's data folder (backup and record files), a profile that carries a layout is still recognised from the
-  keyboard. Its analog distances that are neither 0.2 mm nor the keyboard's default are kept as found; a distance at the
-  default is written again after the profile is saved as found, so `reset` can return it. `reset` of an earlier test
+  keyboard. `setup` sets its analog keys to 0.2 mm whatever they are at, after the profile is saved as found, so
+  `reset` can return the distances of that copy (docs/decisions.md, record 24). `reset` of an earlier test
   version's typing setup (31000-31127) without a backup takes those files off and makes the profile type again (see
   docs/decisions.md, record 18).
 

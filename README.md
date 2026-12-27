@@ -27,8 +27,9 @@ Download from the [Releases page](https://github.com/duartebmarques/clipper-game
 
 | You have | Download |
 |---|---|
-| A Steam Deck with Decky Loader | `clipper-gamepad-decky-0.3.2.zip` (the zip holds its own README) |
-| A Linux PC, a laptop, or a Steam Deck in Desktop Mode | `clipper-gamepad-linux-0.3.2.tar.gz` (command line, below) |
+| A Steam Deck with Decky Loader | `clipper-gamepad-decky-0.4.0.zip` (the zip holds its own README) |
+| A Linux PC, a laptop, or a Steam Deck in Desktop Mode | `clipper-gamepad-0.4.0-x86_64.AppImage` (a window, no terminal) |
+| The same, and you prefer a terminal | `clipper-gamepad-linux-0.4.0.tar.gz` (command line, below) |
 
 Steam Deck: in Decky Loader turn on Developer mode (Settings > General), then Settings > Developer > Install
 Plugin from ZIP File. In Steam's Gaming Mode, open Quick Access, choose **Clipper Gamepad** and press
@@ -36,19 +37,53 @@ Plugin from ZIP File. In Steam's Gaming Mode, open Quick Access, choose **Clippe
 Fn+Q to Fn+T has not been checked on the keyboard yet. Set up with an earlier version? Press
 **Set up the gamepad profiles** again.
 
+## Linux desktop window
+
+One file, about 110 MB, for 64-bit Intel or AMD computers (x86_64). It needs Python 3 on the system; if that is missing,
+the window says so.
+
+1. Download `clipper-gamepad-0.4.0-x86_64.AppImage`.
+2. Allow it to run, once: right-click the file, open its properties and tick the box that allows executing it (the
+   wording differs between desktops).
+3. Open it. The window shows the same screen as the Steam Deck plugin: press **Set up the gamepad profiles**.
+   **Put the keyboard back as it was** undoes it.
+
+**Seen** (27 December, one Steam Deck's desktop, the real keyboard): the window opened and works, and Use Corsair Web Hub
+from it worked. Its setup switched gamepad mode on again with the layouts already in place. **Not yet tried:** a first
+setup that writes the layouts from the window, Put the keyboard back from it, the real password window, this version's
+panel in Steam, and any computer or distribution other than one Steam Deck. See [What was tested](#what-was-tested).
+
+If your user may not open the keyboard, the window shows **Allow access**. Your system then asks for a password once and
+installs a small rule for this keyboard; if the window says so, unplug and replug the keyboard. If that does not work, the
+window shows the one command that gives the access, with a **Copy** button: run it once in a terminal, then unplug and
+replug the keyboard. Allow access was tried only with a stand-in for the system's password window, not the real one.
+
+Once the setup is on, **Change** reads **Move the layouts** and moves them at once. A wide window shows the whole keyboard
+picture; a narrow one shows its two halves. A failure stays on the screen until it is settled, and it is shown again
+after the window is reopened.
+
+You can close the window during a change: the change finishes first, and opening the file again meanwhile shows the same
+window. While the window is open it reads the keyboard every 2 seconds; minimized, it leaves the keyboard alone. Minimize
+or close it before you connect Corsair's Web Hub.
+
+To remove it: press **Put the keyboard back as it was**, then delete the file. Backups and a log stay in
+`~/.local/share/clipper-gamepad/`. If you allowed access (or ran the access command), also run
+`sudo rm /etc/udev/rules.d/70-clipper.rules`.
+
 ## Linux command line
 
 Python 3 is all you need; there is no driver to install.
 
 ```
-tar xzf clipper-gamepad-linux-0.3.2.tar.gz
-cd clipper-gamepad-linux-0.3.2
+tar xzf clipper-gamepad-linux-0.4.0.tar.gz
+cd clipper-gamepad-linux-0.4.0
 python3 gamepad.py setup
 ```
 
 `setup` puts Standard and Racing on the first two of profiles 2 to 5 that carry none of your own key settings (key
-assignments, switched-off keys, changed actuation; lighting does not count; profile 1 is never proposed), switches the
-keys without a gamepad function off on those two profiles, and switches gamepad mode on. It also switches off the
+assignments, switched-off keys, changed actuation; lighting does not count; profile 1 is never proposed), or, after a
+`reset`, on the profiles they were on. It switches the keys without a gamepad function off on those two profiles, and
+switches gamepad mode on. It also switches off the
 press-depth and Rapid Trigger settings of the keyboard's own Game Mode (Fn+G) if they are on; if you set up with an
 earlier version, run `setup` (or press the panel's button) again. To choose other profiles, run
 `setup --standard N --racing M` (M may be `none`). From `setup --help`: "The backups it needs are made by itself. Run
@@ -72,7 +107,8 @@ own key settings, and whether the keyboard is set up. Each command's `--help` ex
 
 The tool keeps its data in `~/.local/share/clipper-gamepad/`: the backups, and for an interrupted run a record file
 `unfinished-run.json` (written when `setup` or `reset` begins to write, deleted when it finishes). If a run was
-interrupted, `status` says so and the next `setup` or `reset` finishes or undoes it. Without the data folder the tool
+interrupted, `status` says so and the next `setup` or `reset` finishes or undoes it. `reset` leaves a record there of the
+profiles the layouts were on (`layouts-before-reset.json`), which the next finished `setup` deletes. Without the data folder the tool
 still recognises a profile that carries one of its layouts, from the keyboard itself; `reset` then has no backup and
 makes that profile type again (see [Known limits](#known-limits)).
 
@@ -131,15 +167,15 @@ Writing your own layout: [layouts/README.md](layouts/README.md).
 
 Corsair's Web Hub (its configuration page, in a Chromium-based browser) does not find the keyboard while gamepad mode is
 on: its device list has no entry for the gamepad-mode USB id `1b1c:2b53` (read in its code). To use it, run
-`python3 gamepad.py webhub`; the Decky panel's **Use Corsair Web Hub** button does the same step. That turns gamepad
+`python3 gamepad.py webhub`; the **Use Corsair Web Hub** button of the Decky panel and of the desktop window does the same step. That turns gamepad
 mode off. When you are done with Web Hub, close it and run `python3 gamepad.py setup` (or press the panel's main
 button) to switch gamepad mode on again. Web Hub with gamepad mode off worked on the one keyboard (22 December 2026),
 and the way back with `setup` was seen from the command line. The panel's Web Hub button inside Steam has not been
 tested.
 
-The tool keeps changes you make in Web Hub to a profile, and an actuation point you set for a layout's analog key
-(tested only against a simulated keyboard); only when all of a layout's analog keys are back at the actuation they had
-before does `setup` set them to 0.2 mm again. Web Hub's writer resets key-mapping data (read in its code), so run `setup`
+The tool keeps changes you make in Web Hub to a profile, with one exception: `setup` always sets the actuation of a
+layout's analog keys (sticks and triggers) to 0.2 mm, whatever you set there. The profile's other keys keep yours
+(tested only against a simulated keyboard). Web Hub's writer resets key-mapping data (read in its code), so run `setup`
 again after saving a profile there.
 
 ## What was tested
@@ -147,7 +183,15 @@ again after saving a profile there.
 Tested on one keyboard (Clipper Pro Mini 60 HE, USB `1b1c:2b31`, firmware 2.0.70). Other keyboards and firmware
 versions are untested. Dates are 2026.
 
-Seen on the keyboard:
+The Linux desktop window (26 and 27 December) was run by the author on one Steam Deck's desktop, with the real keyboard
+(27 December): it opened, read the keyboard's status, and Use Corsair Web Hub from it worked; its setup switched gamepad
+mode on again with the layouts already in place. Before that it was run off screen, with a simulated keyboard and reads
+of the real one. Closing it during a change, minimizing it, Move the layouts, the wide picture, failures staying on the
+screen, and the Copy button were tested with a stand-in for the keyboard. Allow access was tested with a stand-in for the
+system's password window. Not yet seen: a first setup written from the window, Put the keyboard back from it, the real
+password window, this version's panel in Steam, and any other computer or distribution.
+
+Seen on the keyboard, with the command line or the Steam Deck plugin:
 
 - 22 December, with gamepad mode on and before the setup: the mode came on and off; a plain profile typed T, G, B and 1;
   after an unplug and replug the mode stayed on and T and G still typed; Fn+Q to Fn+T switched profiles; profiles 1, 2
@@ -172,7 +216,7 @@ The sticks on the Xbox-style interface: the owner reports that they work and mov
 recording was made).
 
 Not yet seen with this build: Guide (left Win); the buttons A, B, X, Y, Start and Select; Quick Access from left Alt;
-`reset`; and the panel inside Steam, including its Web Hub button.
+`reset`; the panel inside Steam, including its Web Hub button; and a first setup or a put-back from the Linux desktop window.
 
 ## Known limits
 
@@ -193,8 +237,15 @@ Not yet seen with this build: Guide (left Win); the buttons A, B, X, Y, Start an
 - `reset` without a backup makes a layout profile type again (its keys without an assignment are switched on again); its
   analog distances that were at 0.2 mm stay there, and the message says so. Distances you set yourself stay as they
   are. Tested against a simulated keyboard only.
+- `reset` with a backup gives an analog key at 0.2 mm the distance it had before. If you gave all other keys of that
+  profile one new distance since, it gets that one. A different distance you set on an analog key after the last setup
+  stays. Tested against a simulated keyboard only.
+- After a `reset`, `setup` without a choice puts the layouts on the same profiles as before, also when these have your
+  own distances. With other key settings of yours on one of them, it looks for a free profile again. Tested against a
+  simulated keyboard only.
 - A profile that carries one of the layouts but has no backup (for example after the data folder was deleted) is not
   restored by `reset` to its earlier distances; see the point above.
+- The Linux desktop window reads the keyboard every 2 seconds unless it is minimized, even when another window covers it.
 - Write only while no other program talks to the keyboard: two writes failed that way on 13 December.
 - The write order that survives a cut-off, and the repair of an interrupted run, were run only in tests against a
   simulated keyboard; what the real keyboard does on a cut-off write was assumed, not observed.
@@ -251,5 +302,5 @@ Source and downloads: https://github.com/duartebmarques/clipper-gamepad
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). Not affiliated with, endorsed by or supported by Corsair. "Corsair" and product
+MIT, see [LICENSE](LICENSE). The AppImage also contains Electron and Chromium, under their own licences (inside it). Not affiliated with, endorsed by or supported by Corsair. "Corsair" and product
 names are trademarks of their owners.

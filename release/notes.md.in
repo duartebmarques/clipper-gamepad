@@ -8,7 +8,32 @@ no network, not affiliated with Corsair.
 
 Tested on one keyboard and one firmware only (Clipper Pro Mini 60 HE, firmware 2.0.70, USB 1b1c:2b31). See "What was tested".
 
-## Changed in @VERSION@
+## Added in @VERSION@
+
+- Linux desktop window: one file, `clipper-gamepad-@VERSION@-x86_64.AppImage`. Opening it shows the same screen as the Steam
+  Deck plugin, with no terminal. It needs Python 3 on the system and a 64-bit Intel or AMD computer (x86_64).
+- **Allow it to run first:** a downloaded copy opens only after you allow executing it in the file's properties, once.
+- Seen on one Steam Deck's desktop with the real keyboard (27 December): the window opened and works, Use Corsair Web
+  Hub from it worked, and its setup switched gamepad mode on again with the layouts already in place. **Not yet seen:** a
+  first setup written from the window, Put the keyboard back from it, the real password window, this version's panel in
+  Steam, and any other computer or distribution.
+- If your user may not open the keyboard, the window shows **Allow access**: the system asks for a password once. If that
+  fails, it shows the one command that gives the access, with a **Copy** button. Allow access was tried only with a
+  stand-in for the password window.
+- Once set up, the window's **Change** button reads **Move the layouts** and moves them at once. A wide window shows the
+  whole keyboard picture. A failure stays on the screen until it is settled, and is shown again after reopening.
+- A change to the keyboard finishes even if you close the window; minimized, the window leaves the keyboard alone (both
+  tested with a stand-in for the keyboard).
+- The setup now always sets the stick and trigger keys of the two gamepad profiles to the short press distance (0.2 mm),
+  also after you changed distances in Corsair's Web Hub; the other keys keep yours. Before, it left the sticks as they were.
+- Fixed: after a change of press distances in Web Hub, Put the keyboard back as it was refused the two gamepad profiles.
+  The sticks then get your other keys' new distance when those all have the same one, else the distance from before.
+- A setup after Put the keyboard back proposes the profiles the layouts were on. These three were tested with a stand-in
+  for the keyboard only.
+- Steam Deck plugin: a few messages are worded differently, because the window shows them too. The command line works as
+  before.
+
+## Changed in 0.3.2
 
 - Steam Deck plugin: the picture of the keyboard with the gamepad layouts fills the width of the panel. In 0.3.1 Steam
   drew it about as small as an icon, too small to read. Measured with Steam's own components in Desktop Mode: 11 x 16
@@ -63,7 +88,7 @@ The sticks on the Xbox-style interface: the owner reports that they work and mov
 recording was made).
 
 Not yet seen: whether Steam opens Quick Access on left Alt; Guide; the buttons A, B, X, Y, Start and Select;
-`reset` on this build; and, inside Steam, the panel's picture at its new size, its Web Hub button and the way back from it.
+`reset` on this build; a first setup or a put-back from the Linux desktop window; and, inside Steam, the panel's picture at its new size, its Web Hub button and the way back from it.
 
 An earlier test version ran on the keyboard on 13 December 2026, with typing, analog values and Fn switching recorded,
 and the author played a racing game with it from the Steam panel.
@@ -80,22 +105,25 @@ and the author played a racing game with it from the Steam panel.
   `python3 gamepad.py webhub`; then press the main button, or run `setup`, again. Changes made in Web Hub to a profile
   are kept (tested only against a simulated keyboard); run the setup again after saving there.
 - With gamepad mode off, the two gamepad profiles are not meant to type; use one of your other profiles.
+- The Linux desktop window reads the keyboard every 2 seconds unless it is minimized: minimize or close it before you
+  connect Web Hub.
 - Do not run another program that talks to the keyboard during a write: two writes failed that way. Cut-off writes are
   recorded and finished by running the setup again; that was tested only against a simulated keyboard.
 - `reset` without a backup makes a gamepad profile type again; its analog distances stay at 0.2 mm.
 - Use at your own risk: writing device configuration can always go wrong.
 
 Why it exists: the author wanted this keyboard to drive a racing game on a Steam Deck. The full account is in the README of
-the Linux download.
+the Linux command-line download.
 
 ## Downloads
 
 From the [Releases page](https://github.com/duartebmarques/clipper-gamepad/releases); source: https://github.com/duartebmarques/clipper-gamepad
 
 - `clipper-gamepad-decky-@VERSION@.zip`: for a Steam Deck with Decky Loader. Turn on Developer mode in Decky's settings, then install it from the ZIP. The zip holds its own README.
-- `clipper-gamepad-linux-@VERSION@.tar.gz`: for a Linux PC, a laptop, or a Steam Deck in Desktop Mode. It needs Python 3 and nothing else. If it reports `permission denied`, install the udev rule from the download (the README shows the two commands).
+- `clipper-gamepad-@VERSION@-x86_64.AppImage`: for a Linux PC, a laptop, or a Steam Deck in Desktop Mode (a window, no terminal). Allow executing it in the file's properties, then open it. It needs Python 3 on the system. About 110 MB.
+- `clipper-gamepad-linux-@VERSION@.tar.gz`: the command line, for the same computers. It needs Python 3 and nothing else. If it reports `permission denied`, install the udev rule from the download (the README shows the two commands).
 
-Remove: press **Put the keyboard back as it was** (or run `reset`), then remove the plugin or delete the unpacked folder. Backups stay in `~/.local/share/clipper-gamepad/` until you delete that folder.
+Remove: press **Put the keyboard back as it was** (or run `reset`), then remove the plugin, or delete the AppImage or the unpacked folder. Backups stay in `~/.local/share/clipper-gamepad/` until you delete that folder.
 
 Report problems, and results from other keyboards or firmware versions, on the [Issues page](https://github.com/duartebmarques/clipper-gamepad/issues).
 

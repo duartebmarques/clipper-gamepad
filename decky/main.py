@@ -25,16 +25,19 @@ PROFILE_KEYS = "QWERT"                  # Fn+Q..Fn+T select profiles 1-5 on the 
 # speaks to a Steam Deck user, so every message the panel shows is written here (or in decky/src).
 MSG_ABSENT = "Keyboard not found. Plug it in."
 MSG_IO = "Could not talk to the keyboard. Replug it."
+# The keyboard is there, but this user may not open it: what to do depends on where this backend runs (desktop/bridge.py).
+MSG_ACCESS = getattr(decky, "ACCESS_HELP", MSG_IO)
+LOG = getattr(decky, "LOG_NAME", "the Decky log")        # where the details are, in a text
 MSG_NO_ANSWER = "The keyboard does not answer. Replug it, then try again."
 MSG_SESSION = "Another program is using the keyboard, for example Web Hub in a browser. Close it."
-MSG_OTHER = "Another program ({}) is using the keyboard; this panel leaves it alone until it is done."
-MSG_GONE = ("The keyboard did not come back, so Gamepad mode may be on or off. Replug the keyboard; the "
-            "switch at the top then shows which.")
+MSG_OTHER = ("Another program ({}) is using the keyboard. Close it when you are done with it: until then Clipper Gamepad "
+             "leaves the keyboard alone.")
+MSG_GONE = "The keyboard did not come back after the switch of Gamepad mode. Try again."
 MSG_PAD_ON = "Gamepad mode on: profiles without a gamepad layout type."
 MSG_PAD_OFF = "Gamepad mode off: profiles without a gamepad layout type."
 MSG_PAD_UNSURE = "Gamepad mode is on, but whether the other keys type in it could not be checked. Try again."
-# (the status line above it says that gamepad mode is off)
-MSG_WEB_HUB = "Now " + gamepad.WEB_HUB.format(off="", back='press "Set up the gamepad profiles"')
+# gamepad.web_hub_text's words (the status line above it says that gamepad mode is off)
+WEB_HUB_WORDS = {"off": "", "back": 'press "Set up the gamepad profiles"'}
 MSG_WEB_HUB_FAILED = "Gamepad mode is still on, so Web Hub does not find the keyboard. Try again."
 MSG_WEB_HUB_UNSURE = "Whether Gamepad mode is off could not be confirmed. Try again."
 MSG_STILL_ON = "Gamepad mode did not switch off; it is still on. Try again."
@@ -257,7 +260,8 @@ def setup_line(state, dest, why, note):
 
 def setup_of(res):
     """Whether the keyboard is as one setup leaves it, for the panel: {"state": "set up" | "not set up" |
-    "needs the button again", "gamepad": profile or None, "reason": one plain sentence or "", "note": one
+    "needs the button again", "layouts": {"3": "standard", ...} on the keyboard now, wherever a press would put them
+    (gamepad.proposal "now"), "reason": one plain sentence or "", "note": one
     plain sentence or "" (profiles left as they are for good), "line": the one status sentence to show
     (setup_line), "action": what brings the keyboard on, so that the panel can name the right button: "none" | "setup" |
     "finish setup" | "mode on" | "repair" (all: the main button) | "finish reset" ("Put the keyboard back as it was") |
@@ -272,37 +276,46 @@ def setup_of(res):
     dest = {pr[n]: n for n in gamepad.LAYOUT_NAMES if pr.get(n)}
     on = {int(p): n for p, n in (res.get("on") or {}).items()}
     v = gamepad.setup_verdict(res["pid"] == gamepad.PID_PAD, kinds,
-                              bool(res.get("interrupted")) or gamepad.host_left(store())
-                              or gamepad.game_unfinished(store()), kept, dest, on, pr.get("since") or (),
-                              res.get("press"), res.get("value"), gamepad.read_run(store()), res.get("game_mode") or ())
-    state, d, why, note = v
-    return {"state": state, "layouts": {str(p): n for p, n in (d or {}).items()}, "reason": sentence(why),
+                              bool(res.get("interrupted")) or gamepad.host_left(store()), kept, dest, on, pr.get("since") or (),
+                              res.get("press"), res.get("value"), gamepad.read_run(store()), res.get("game_mode") or (),
+                              res.get("game_left") or ())
+    state, _d, why, note = v
+    return {"state": state, "layouts": pr.get("now") or {}, "reason": sentence(why),
             "note": sentence(note), "line": setup_line(*v), "action": gamepad.next_action(v, dest)}
 
 
-def proposal_of(pr):
+def proposal_of(pr, cut=False):
     """gamepad.proposal -> what the panel shows before the press: {"standard", "racing": profile or None,
     "standard_key", "racing_key": "Fn+E" or None, "source": "proposal" | "choice" (the user's, kept until reset),
     "free": [profiles of 2..5 without the user's own key settings], "free_count", "custom": {"2": "key
     assignments, keys switched off", ...} (profile 1 included), "stale": why a recorded choice is not used, or
-    None, "since": [destinations that carry their layout and keep changes made outside this tool since], "line": one
-    plain sentence (it starts with the stale clause when there is one)}."""
-    std, rac, choice = pr["standard"], pr["racing"], pr["source"] == "choice"
+    None, "since": [destinations that carry their layout and keep changes made outside this tool since], "now":
+    {"3": "standard", ...}: the profiles that carry a layout now, "line": plain text on where the layouts are and where a
+    press puts them (it starts with the stale clause when there is one)}. cut: a setup did not finish, so that a keyboard
+    without a layout is worth a word."""
+    std, rac, choice, now = pr["standard"], pr["racing"], pr["source"] == "choice", pr.get("now") or {}
+    is_s, is_r = ("is" if p and now.get(p) == n else "goes" for p, n in ((std, "standard"), (rac, "racing")))
     if std is None:
         line = f"{sentence(gamepad.no_free(len(PROFILES), pr.get('stays')))} Choose where the layouts go."
     elif rac is None:
-        line = (f"Standard goes on profile {std} ({fn_key(std)}); no Racing, as you chose." if choice else
-                f"Standard goes on profile {std} ({fn_key(std)}). Racing has no free profile: press Change to pick one.")
+        line = (f"Standard {is_s} on profile {std} ({fn_key(std)}); no Racing, as you chose." if choice else
+                f"Standard {is_s} on profile {std} ({fn_key(std)}). Racing has no free profile: press Change to pick one.")
     else:
-        line = f"Standard goes on profile {std} ({fn_key(std)}), Racing on {rac} ({fn_key(rac)})" + (
-            ", as you chose." if choice else ".")
+        line = (f"Standard {is_s} on profile {std} ({fn_key(std)}), Racing {'' if is_s == is_r else is_r + ' '}on {rac} "
+                f"({fn_key(rac)}){', as you chose' if choice else ''}.")
+    other = {p: n for p, n in now.items() if n in gamepad.LAYOUT_NAMES and gamepad.dest_of(pr).get(p) != n}
+    if other:
+        line += f" Now {gamepad.where(other, 'is on')}."
+    elif cut and not now:
+        line += " No profile carries a complete layout now."
     if pr.get("stale"):                 # a recorded choice that cannot be used now (gamepad.proposal, L1)
         line = f"Your earlier choice is not used: {pr['stale']}. {line}"
     return {"standard": std, "racing": rac, "standard_key": fn_key(std) if std else None,
             "racing_key": fn_key(rac) if rac else None, "source": pr["source"], "free": pr["free"],
             "free_count": len(pr["free"]),
             "custom": {str(p): ", ".join(gamepad.CUSTOM[c] for c in cs) for p, cs in sorted(pr["custom"].items()) if cs},
-            "stale": pr.get("stale"), "since": pr.get("since", []), "line": line}
+            "stale": pr.get("stale"), "since": pr.get("since", []),
+            "now": {str(p): n for p, n in now.items()}, "line": line}
 
 
 PHYSICAL = {1: "ansi", 2: "iso"}       # property 0x0041 (tools/gamepad.py P_PHYS_LAYOUT); 3, 4: not drawn
@@ -323,12 +336,13 @@ def status_sync(full, fids=None):
     """fids: the last full status's profile files (known_fids), for a poll: a marker that names no profile
     is still placed, and "blocked" is known on every poll, not only on a full read (H1).
     "game_mode": Game Mode's own settings that are on now (gamepad.game_on; setup then asks for the button);
+    "game_left": those the last setup could not switch off and that cannot be read since (gamepad.game_left; the same);
     "value": property 0x011a as read now (gamepad.pad_value): 0 off, 9 on with the other keys typing, 1 on as an
     earlier version set it (setup then asks for the button), None not read."""
     pid = gamepad.usb_pid()
     res = {"ok": True, "pid": pid, "mode": mode_of(pid), "active_profile": None, "profiles": None, "proposal": None,
            "on": None, "press": None, "physical": None, "value": None,
-           "game_mode": [],
+           "game_mode": [], "game_left": [],
            "interrupted": interrupted_list(fids), "message": "", "reachable": False, "setup": None}
     if pid is None:
         return dict(res, ok=False, mode="absent", message=MSG_ABSENT)
@@ -340,14 +354,15 @@ def status_sync(full, fids=None):
         act = k.get(gamepad.P_ACTIVE)
         res["active_profile"] = act[0] + 1 if act else None
         res["value"] = gamepad.pad_value(k)
-        res["game_mode"] = gamepad.game_on(gamepad.game_values(k))
+        game = gamepad.game_values(k)
+        res["game_mode"], res["game_left"] = gamepad.game_on(game), gamepad.game_left(store(), game)
         if full:
             k.use_cache()                          # only reads: each file once
             res["profiles"] = profiles_sync(k)
             res["interrupted"] = interrupted_list(known_fids(res))
             plist = gamepad.profile_ctx(k, 1)["plist"]
             pr = gamepad.proposal(k, plist, store())
-            res["proposal"] = proposal_of(pr)
+            res["proposal"] = proposal_of(pr, gamepad.read_run(store()) == "setup")
             res["on"] = {str(p): n for p, n in pr["on"].items()}
             res["press"] = gamepad.press_facts(k, plist, store(), gamepad.dest_of(pr))
             res["physical"] = physical_of(k.get(gamepad.P_PHYS_LAYOUT))
@@ -393,8 +408,9 @@ def web_hub_sync():
     keyboard. The way back is the main button (setup)."""
     if gamepad.usb_pid() is None:
         return {"ok": False, "message": MSG_ABSENT}
-    if outcome(gamepad.cmd_webhub()) == "ok":
-        return {"ok": True, "message": MSG_WEB_HUB}
+    msg = gamepad.cmd_webhub(**WEB_HUB_WORDS)
+    if outcome(msg) == "ok":
+        return {"ok": True, "message": msg.removeprefix("OK ")}
     return after_switch(web_hub_sync)
 
 
@@ -405,7 +421,7 @@ def after_switch(fn, on=False, e=None):
     hub = fn is web_hub_sync
     state = gamepad.switch_state(on, hub, e)
     if state == "done":
-        return {"ok": True, "message": MSG_WEB_HUB if hub else MSG_PAD_ON if on else MSG_PAD_OFF}
+        return {"ok": True, "message": gamepad.web_hub_text(**WEB_HUB_WORDS) if hub else MSG_PAD_ON if on else MSG_PAD_OFF}
     if state == "gone":
         return {"ok": False, "message": MSG_GONE}
     fact = {"stayed": MSG_WEB_HUB_FAILED if hub else MSG_STILL_OFF if on else MSG_STILL_ON,
@@ -414,7 +430,7 @@ def after_switch(fn, on=False, e=None):
         return {"ok": False, "message": fact}
     cause = busy_text(str(e)) if isinstance(e, gamepad.Busy) else MSG_NO_ANSWER if isinstance(e, gamepad.NoAnswer) else \
         MSG_IO if isinstance(e, (OSError, RuntimeError, gamepad.Refused)) else \
-        f"Unexpected error ({type(e).__name__}); details are in the Decky log."
+        f"Unexpected error ({type(e).__name__}); details are in {LOG}."
     if cause == MSG_NO_ANSWER:
         fact = fact.removesuffix(" Try again.")      # said already
     return {"ok": False, "message": f"{cause} {fact}"}
@@ -604,7 +620,7 @@ def blocked_text(e, alone=True):
     w = re.search(r"Now profile \d reads as (\w+)", e)
     now = f" Now it {WORD_NOW[w.group(1)]}." if w and w.group(1) in WORD_NOW else ""
     return (f"Profile {n} may be only partly changed: {DOING.get(c, 'a change to it')} was interrupted earlier, "
-            f"and no backup of it from before this plugin changed it is left, so it cannot be put back.{now} "
+            f"and no backup of it from before this tool changed it is left, so it cannot be put back.{now} "
             + ("Nothing was written. " if alone else "") + f'To go on, press "{keep_label(n)}" under profile {n}.')
 
 
@@ -733,7 +749,7 @@ def typing_sync(profile=None):
 
 PANEL_WORDS = {"again": "press the button again", "setup_again": "Press the button again",
                "back": 'press "Put the keyboard back as it was" to undo it',
-               "details": "the details are in the Decky log",
+               "details": f"the details are in {LOG}",
                "again_back": 'press "Put the keyboard back as it was" again',
                "back_name": '"Put the keyboard back as it was"', "other": "press Change to choose another profile",
                "choose": "press Change to choose where they go",
@@ -882,14 +898,14 @@ def failed(e, fn, args):
             return dict({"profile": int(m.group(1))} if m else {}, ok=False, message=blocked_text(str(e)))
         if isinstance(e, BadArg) or not after_failure(fn, args, True):
             return {"ok": False, "message": with_fact(str(e), fn, args, True)}
-        return {"ok": False, "message": with_fact("A safety check stopped it (details are in the Decky log).",
+        return {"ok": False, "message": with_fact(f"A safety check stopped it (details are in {LOG}).",
                                                   fn, args, True)}
     except gamepad.Interrupted:                   # a write stopped after it began: the profile may be half changed
         decky.logger.error("clipper-gamepad: %s interrupted: %s", getattr(fn, "__name__", fn), e)
         m = re.match(r"(\w+) of profile (\d) " + HALF_WAY, str(e))
         if not m:
             return {"ok": False, "interrupted": True, "message": "A write to the keyboard was interrupted "
-                    "(details are in the Decky log). Choose the profile it named and press Restore."}
+                    f"(details are in {LOG}). Choose the profile it named and press Restore."}
         n = int(m.group(2))
         return {"ok": False, "interrupted": True, "profile": n,
                 "message": " ".join(interrupted_text(m.group(1), n, OTHER_PROGRAM in str(e), CUT_OFF in str(e)))}
@@ -899,14 +915,15 @@ def failed(e, fn, args):
             t = busy_text(str(e))
             return {"ok": False, "message": t if "Nothing was written" in t else with_fact(t, fn, args)}
         return {"ok": False, "message": with_fact(MSG_ABSENT if gamepad.usb_pid() is None else
-                                                  MSG_NO_ANSWER if isinstance(e, gamepad.NoAnswer) else MSG_IO, fn, args)}
+                                                  MSG_NO_ANSWER if isinstance(e, gamepad.NoAnswer) else
+                                                  MSG_ACCESS if isinstance(e, gamepad.NoAccess) else MSG_IO, fn, args)}
     except Exception:  # noqa: BLE001 - the panel must get a message, never a crash
         decky.logger.exception("clipper-gamepad: %s failed", getattr(fn, "__name__", fn))
-        return {"ok": False, "message": with_fact(f"Unexpected error ({type(e).__name__}); details are in the Decky "
-                                                  "log.", fn, args)}
+        return {"ok": False, "message": with_fact(f"Unexpected error ({type(e).__name__}); details are in "
+                                                  f"{LOG}.", fn, args)}
 
 
-MSG_BUSY = "The plugin is still busy with the keyboard. Try again in a moment. Nothing was written."
+MSG_BUSY = "Clipper Gamepad is still busy with the keyboard. Try again in a moment. Nothing was written."
 POLL_WAIT = 30                  # s a press waits for the plugin's own status read (a full one reads 5 profiles)
 
 

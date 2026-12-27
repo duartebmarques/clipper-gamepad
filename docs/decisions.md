@@ -5,7 +5,7 @@ Looking for the downloads? See the main README.md.
 Each record: status, context, decision, options considered, consequences, and what would reopen it.
 Newer records are added at the end; a replaced record is marked superseded, not deleted.
 ## 1. Release 1 ships two downloads: Steam Deck plugin and Linux command line
-- Status: accepted (owner decision, 2026-12-12)
+- Status: accepted (owner decision, 2026-12-12); extended by record 23 (a third download, 2026-12-26)
 - Context: the project was a Decky plugin only. The user wants the Decky plugin to be one option, and
   the tool to work on Linux without Decky.
 - Decision: release 1 has `clipper-gamepad-decky-<version>.zip` (prebuilt, no Node.js needed for the
@@ -275,7 +275,8 @@ Newer records are added at the end; a replaced record is marked superseded, not 
   Every other key sends nothing on these profiles (a resting hand hits nothing). Their files share content, so
   both fit the tool's 50 layout ids (record 8) with 27. `setup` puts Standard on the first profile of 2 to 5 that
   carries none of the user's own key settings and Racing on the next one; `setup --standard N --racing M|none`
-  chooses instead, and that choice is kept until `reset`.
+  chooses instead, and that choice is kept until `reset`. (Since 27 December 2026 a setup after a `reset` first proposes
+  the profiles the layouts were on: record 24.)
 - What counts as the user's own key settings, judged from the profile as it was before this tool changed it (the
   newest backup from before, the one `reset` writes back; else the profile as it is): any assignment; a key whose
   normal function is switched off; any actuation, reset or rapid-trigger setting that differs from the keyboard's
@@ -356,6 +357,7 @@ Newer records are added at the end; a replaced record is marked superseded, not 
 - Decision: such a profile gets its keys without an assignment of the user's switched on again, this tool's own files are removed, and the user's own assignments stay. A silent state is never kept as an original. Its analog distances cannot be restored (the original is unknown), so they stay at 0.2 mm, and the message says so. `reset` reports normal typing only when every profile types; otherwise it names the profiles that do not, or that could not be checked.
 - Options considered: refuse the reset (rejected: the keyboard would stay silent with no way back, record 14); keep the silent state (rejected).
 - Consequences: a message names what `reset` can and cannot undo. Not run on the keyboard: `reset` with this build.
+- Changed 2026-12-27: what the next note says about the distances of analog keys no longer holds (record 24).
 - Note (2026-12-22, backend 48fbfb1; tested on the fake keyboard only): without the tool's data folder, a layout profile's
   distances the user set are kept: a distance that is neither 0.2 mm nor the keyboard's default stays as it is. A
   distance that is at the default counts as lost, so it is written again, but the profile is saved as found first and
@@ -423,3 +425,53 @@ Newer records are added at the end; a replaced record is marked superseded, not 
 - Consequences: one more read after a failure and one more check before the switch. Tested on a simulated keyboard
   only. A setup that loses the keyboard between two profiles may still word this less exactly.
 - Reopen when: a message is seen to disagree with the keyboard.
+
+## 23. Linux desktops get a window: one AppImage with the Decky panel's own screen
+- Status: accepted (the user, 2026-12-26: one click opens the same screen as the Decky plugin, by sharing its components;
+  no local server; one AppImage of about 100 MB accepted). The details are the coordinator's. Extends record 1.
+- Context: Linux without Decky had only the command line; the earlier design had left a Linux window out.
+- Decision: a third download, `clipper-gamepad-<version>-x86_64.AppImage`. Electron shows the panel's own component
+  (`decky/src/index.tsx`); a small bridge runs the plugin's own backend (`decky/main.py`) with the system's python3
+  and talks to the page over stdin and stdout. No server, no network. Closing the window never cuts a write off; there
+  is one backend for the program's life; a minimized window does not read the keyboard. The command-line archive stays.
+- Options considered: a local server (rejected by the user: over-engineering for a simple tool); a second screen made for
+  the desktop (rejected: the user wants the same components); Electron in one AppImage (chosen by the user).
+- Consequences: a change to the panel or its backend changes both, and the texts they share must be true in both. The
+  file is large, x86_64 only, and a downloaded copy must be allowed to run once. Where the system forbids user namespaces,
+  Electron runs without its sandbox; the page loads only the program's own files. A window that is covered but not
+  minimized still reads the keyboard every 2 seconds. Seen on one Steam Deck, off screen, with reads of the real keyboard;
+  then on its desktop with the real keyboard (27 December, the user's run): the window opened, Use Corsair Web Hub worked from it,
+  and its setup switched gamepad mode on again with the layouts in place. Not yet seen: a first setup or a put-back written
+  from the window, the real password window, the plugin's panel in Steam at this version, another computer or distribution.
+- Added 2026-12-27 (the coordinator's design; the user's rules of 2026-12-26 hold):
+  - Allow access: when the user may not open the keyboard, the window asks for the system's password through `pkexec`
+    and installs the access rule; the terminal command with a Copy button stays as the fallback. Tested only with a
+    stand-in password window.
+  - Once set up, the panel's Change button reads "Move the layouts" and moves at once; Change stays for other profiles.
+  - A wide window shows the whole keyboard picture; a narrow one keeps the two halves.
+  - A failure stays on screen until it is settled, and is told again after the window is reopened.
+  - Consequence: the window now asks the system for a password. A refused request changed nothing in the stand-in test.
+- Reopen when: the window does not start on a common distribution, the panel needs a Decky component that the stand-ins
+  lack, or another architecture or Windows is wanted.
+
+## 24. Setup always sets the analog keys' press distance; a put-back gives them a sensible one and its places are remembered
+- Status: accepted (the user's rule of 2026-12-27 in agent/RULES.md; the details are the coordinator's). Replaces the
+  part of record 18's note that kept a distance the user had set on an analog key.
+- Context: the user changed the sensitivity of the layout profiles in Web Hub to 1.0 mm. Web Hub rewrote the actuation
+  file with 62 keys instead of 68, and nine of the ten analog keys were at 1.0 mm. The setup took that for the user's
+  wish and left it, and the put-back refused both profiles. The user: setting the sticks to 0.2 mm is part of its job.
+- Decision: `setup` brings every key that a layout uses for a stick or trigger to 0.2 mm, whatever other software set; status
+  asks for the button while one is elsewhere. The other keys keep the user's distance. A distance on an analog key alone
+  never moves a layout and is never a reason to refuse. A put-back works with an actuation file of another key count; an
+  analog key at 0.2 mm gets the one distance all other keys of the profile have now, when no other key had that one
+  before the setup, else its original one; an analog key at another distance stays. A put-back records where the layouts
+  were (`layouts-before-reset.json` in the data folder), and a setup without a choice proposes those profiles, unless
+  they have own key settings other than distances; a finished setup or a new choice removes the record. Profile 1 is
+  still never proposed.
+- Options considered: keep a distance the user set on an analog key (record 18; rejected by the user); after a put-back
+  take the first free profiles again (rejected: the user's 1.0 mm made them count as taken); keep the user's choice file
+  over a reset (rejected: a reset ends the choice, and a proposal is still checked against the profile).
+- Consequences: a user who wants a deeper stick start cannot have it through `setup`. Tested on a simulated keyboard only,
+  with the user's own files among others.
+- 0.1 mm was tried on the keyboard on 27 December 2026 and flickered at rest, so 0.2 mm stays.
+- Reopen when: users ask for their own distance on the sticks.

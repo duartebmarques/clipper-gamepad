@@ -3,10 +3,11 @@
 
   release.py build <version> [--dist DIR] [--work DIR] [--node-modules DIR]
       Refuses a dirty tree. Unpacks git archive HEAD into a work folder, runs the
-      checks there (unit tests + decky/build.sh), then writes DIST/<version>/:
+      checks there (unit tests, decky/build.sh, desktop/build.sh), then writes DIST/<version>/:
         clipper-gamepad-decky-<version>.zip    Steam Deck plugin (Decky install-from-ZIP)
         clipper-gamepad-linux-<version>.tar.gz  Linux command line (flat tools, layouts, udev)
-        SHA256SUMS                              checksums of the two assets
+        clipper-gamepad-<version>-x86_64.AppImage  Linux desktop window (desktop/build.sh)
+        SHA256SUMS                              checksums of the three assets
         RELEASE-NOTES.md                        release/notes.md.in with the version filled in
       Same commit -> same bytes (fixed timestamps, sorted entries, no owner names).
 
@@ -160,6 +161,33 @@ def check_no_leftovers(archive):
         raise ReleaseError(f"{os.path.basename(archive)} holds build leftovers: {bad[:3]}")
 
 
+# What the AppImage holds of this repo under resources/app/, at the same paths; page.js and package.json are built.
+APPIMAGE_FILES = ["decky/main.py", "desktop/bridge.py", "desktop/index.html", "desktop/main.js", "desktop/preload.js",
+                  "layouts/racing.json", "layouts/standard.json", "tools/bragi_proto.py", "tools/gamepad.py",
+                  "tools/osplat.py", "tools/osplat_linux.py", "udev/70-clipper.rules", "LICENSE"]
+
+
+def check_appimage(image, appdir, src, version):
+    """The AppImage is an executable file with the AppImage type 2 mark; its program files are the commit's own, and
+    nothing else is among them."""
+    with open(image, "rb") as f:
+        head = f.read(11)
+    if head[:4] != b"\x7fELF" or head[8:11] != b"AI\x02" or not os.stat(image).st_mode & 0o111:
+        raise ReleaseError(f"{os.path.basename(image)} is not an executable AppImage")
+    app = os.path.join(appdir, "resources", "app")
+    got = {os.path.relpath(os.path.join(r, f), app).replace(os.sep, "/") for r, _d, fs in os.walk(app) for f in fs}
+    if got != {*APPIMAGE_FILES, "desktop/page.js", "package.json"}:
+        raise ReleaseError(f"the AppImage's program files differ from the list: "
+                           f"{sorted(got ^ {*APPIMAGE_FILES, 'desktop/page.js', 'package.json'})}")
+    for rel in APPIMAGE_FILES:
+        with open(os.path.join(app, rel), "rb") as a, open(os.path.join(src, rel), "rb") as b:
+            if a.read() != b.read():
+                raise ReleaseError(f"the AppImage's {rel} is not the commit's")
+    with open(os.path.join(app, "package.json"), encoding="utf-8") as f:
+        if json.load(f)["version"] != version:
+            raise ReleaseError("the AppImage has another version")
+
+
 def prepare_work(work):
     """Empty the --work folder for this run. Only a folder this tool made (marker) or an empty one is taken over."""
     if os.path.lexists(work):
@@ -178,6 +206,8 @@ def build(version, dist, work, node_modules):
         raise ReleaseError(f"version must look like 1.2.3, got {version!r}")
     if shutil.which("node") is None:
         raise ReleaseError("node not found: put ~/.local/bin on PATH (decky/build.sh needs Node.js)")
+    if shutil.which("mksquashfs") is None:
+        raise ReleaseError("mksquashfs not found: install squashfs-tools (desktop/build.sh packs the AppImage with it)")
     if git(REPO, "status", "--porcelain"):
         raise ReleaseError("the tree is not clean: commit or stash first")
     commit = git(REPO, "rev-parse", "HEAD")
@@ -230,6 +260,13 @@ def build(version, dist, work, node_modules):
          os.path.join(unz, NAME, "py_modules") + os.sep],
         cwd=work, env={**os.environ, "DECKY_PLUGIN_SETTINGS_DIR": settings})
 
+    # The desktop window: fixed times inside, so the same commit gives the same bytes here too.
+    run(["bash", "desktop/build.sh"], cwd=src, env={**os.environ, "SOURCE_DATE_EPOCH": str(mtime)})
+    appimage_name = f"{NAME}-{version}-x86_64.AppImage"
+    appimage = os.path.join(assets, appimage_name)
+    shutil.copy2(os.path.join(src, "desktop", "out", appimage_name), appimage)
+    check_appimage(appimage, os.path.join(src, "desktop", "out", "AppDir"), src, version)
+
     linux_top = f"{NAME}-linux-{version}"
     linux_archive = os.path.join(assets, linux_name)
     write_targz(linux_archive, linux_top, linux_members(src), mtime)
@@ -250,7 +287,7 @@ def build(version, dist, work, node_modules):
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
     sums = []
-    for name in (decky_name, linux_name):
+    for name in (decky_name, linux_name, appimage_name):
         shutil.copy2(os.path.join(assets, name), out)
         with open(os.path.join(out, name), "rb") as f:
             sums.append(f"{hashlib.sha256(f.read()).hexdigest()}  {name}\n")

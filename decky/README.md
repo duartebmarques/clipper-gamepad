@@ -21,14 +21,14 @@ device configuration can always go wrong.
 The plugin zip is on the [Releases page](https://github.com/duartebmarques/clipper-gamepad/releases).
 
 1. In Decky Loader, open Settings > General and turn on Developer mode.
-2. Open Settings > Developer > Install Plugin from ZIP File and choose `clipper-gamepad-decky-0.3.2.zip`.
+2. Open Settings > Developer > Install Plugin from ZIP File and choose `clipper-gamepad-decky-0.4.0.zip`.
 3. In Steam's Gaming Mode, open Quick Access, then **Clipper Gamepad**. No terminal and no Node.js are needed.
 
 ## Use
 
 The panel shows a picture of both layouts and a line saying where they will go: the first two of profiles 2 to 5 that
 carry none of your own key settings (key assignments, switched-off keys, changed actuation; lighting does not count;
-profile 1 is never proposed).
+profile 1 is never proposed), or after a put-back the ones they were on.
 
 Set up with an earlier version? Press **Set up the gamepad profiles** again.
 
@@ -43,7 +43,8 @@ Web Hub page (open it in a Chromium-based browser) finds the keyboard, and the p
 mode is off, the two gamepad profiles are not meant to type: type on one of your other profiles (Fn+Q to Fn+T). When
 you are done with Web Hub, close it and press the main button again to switch gamepad mode on.
 
-To choose other profiles, press **Change** (Racing may be "none"), then **Use these**, then the button. To undo,
+To choose other profiles, press **Change** (Racing may be "none"), then **Use these**, then the button. Once the setup
+is on, that button reads **Move the layouts** and moves them at once. To undo,
 press **Put the keyboard back as it was** and confirm with **Put it back**: the changed profiles go back to how they
 were, the two settings of the keyboard's own Game Mode (Fn+G) are restored, and gamepad mode turns off. Backups stay in `~/.local/share/clipper-gamepad/`. If the setup was interrupted, the
 panel says so and the same buttons finish it or undo it.
@@ -117,6 +118,6 @@ use; no recording was made).
 - Gamepad mode stayed on after the keyboard was replugged (12 and 22 December); after a restart: not tested.
 - Use at your own risk.
 
-Why it exists: the author wanted this keyboard to drive a racing game on a Steam Deck. The Linux download's README has
-the full account. Problems and reports from other keyboards are welcome on the [Issues page](https://github.com/duartebmarques/clipper-gamepad/issues).
+Why it exists: the author wanted this keyboard to drive a racing game on a Steam Deck. The README of the Linux command-line
+download has the full account. Problems and reports from other keyboards are welcome on the [Issues page](https://github.com/duartebmarques/clipper-gamepad/issues).
 Source and downloads: https://github.com/duartebmarques/clipper-gamepad

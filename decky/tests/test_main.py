@@ -217,6 +217,14 @@ class Status(Base):
 
 
 class Mode(Base):
+    HUB = "(gamepad.web_hub_text, read from the keyboard: OneButton)"
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(gamepad, "web_hub_text", lambda off, back: self.HUB)
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_on_calls_onoff(self):
         with mock.patch.object(gamepad, "cmd_onoff", return_value="OK pid=2b53 mode=gamepad") as m:
             r = run(self.plugin.set_mode(True))
@@ -241,16 +249,14 @@ class Mode(Base):
                 self.assertEqual(run(self.plugin.set_mode(True)), {"ok": False, "message": main.MSG_PAD_UNSURE})
 
     def test_web_hub(self):
-        self.assertIn("Fn+Q to Fn+T", main.MSG_WEB_HUB)              # how to type on a layout profile meanwhile
-        self.assertNotIn("Gamepad mode is off", main.MSG_WEB_HUB)    # the status line says it (once)
         value = [0]                                 # property 0x011a as read, before and after the switch
         with mock.patch.object(gamepad, "read_pad_value", lambda tries=1: value.pop(0)), \
              mock.patch.object(gamepad, "set_mode", return_value=True) as m:
-            self.assertEqual(run(self.plugin.web_hub()), {"ok": True, "message": main.MSG_WEB_HUB})
+            self.assertEqual(run(self.plugin.web_hub()), {"ok": True, "message": self.HUB})
             m.assert_not_called()                   # off already
             with mock.patch.object(gamepad, "usb_pid", return_value=gamepad.PID_PAD):
                 value += [9, 0, 9, 9]
-                self.assertEqual(run(self.plugin.web_hub()), {"ok": True, "message": main.MSG_WEB_HUB})
+                self.assertEqual(run(self.plugin.web_hub()), {"ok": True, "message": self.HUB})
                 m.assert_called_once_with(0)
                 m.return_value = False
                 self.assertEqual(run(self.plugin.web_hub()), {"ok": False, "message": main.MSG_WEB_HUB_FAILED})
@@ -265,7 +271,7 @@ class Mode(Base):
         (an exception: not readable). on None: the Web Hub button."""
         pid = [before]
 
-        def cmd(*_a):
+        def cmd(*_a, **_kw):
             pid[0] = after
             raise error
 
@@ -288,7 +294,7 @@ class Mode(Base):
         for name, args, ok, said in (
                 ("hub, before the switch", (busy, pad, pad, busy), False, session + still_on),
                 ("hub, before the switch, no reply", (io, pad, pad, 9), False, no_io + still_on),
-                ("hub, after it landed", (io, pad, normal, 0), True, main.MSG_WEB_HUB),
+                ("hub, after it landed", (io, pad, normal, 0), True, self.HUB),
                 ("hub, after it, busy", (busy, pad, normal, busy), False, session + unsure),
                 ("hub, after it, no answer", (io, pad, normal, None), False, no_io + unsure),
                 ("hub, keyboard gone", (io, pad, None, None), False, main.MSG_GONE),
@@ -317,11 +323,11 @@ class Mode(Base):
              mock.patch.object(gamepad, "wait_for", reconnects), \
              mock.patch.object(gamepad, "cmd_webhub", side_effect=RuntimeError("SET 0x11a=0: no reply")), \
              mock.patch.object(gamepad, "read_pad_value", lambda tries=1: 0):
-            self.assertEqual(run(self.plugin.web_hub()), {"ok": True, "message": main.MSG_WEB_HUB})
+            self.assertEqual(run(self.plugin.web_hub()), {"ok": True, "message": self.HUB})
 
     def test_web_hub_read_back_fails_after_the_switch(self):
         """The tool's own command: the switch landed, its read-back finds no answer and calls it a failure."""
-        for later, want in ((0, {"ok": True, "message": main.MSG_WEB_HUB}),
+        for later, want in ((0, {"ok": True, "message": self.HUB}),
                             (None, {"ok": False, "message": "Whether Gamepad mode is off could not be confirmed. Try "
                                                             "again."})):
             value = [9, None, later]
@@ -681,6 +687,7 @@ class TypingOnFakeKeyboard(unittest.TestCase):
         for p in (mock.patch.dict(os.environ, {"DECKY_USER_HOME": self.tmp.name,
                                                "DECKY_PLUGIN_SETTINGS_DIR": os.path.join(self.tmp.name, "s")}),
                   mock.patch.object(gamepad, "usb_pid", return_value=gamepad.PID_NORMAL),
+                  mock.patch.object(gamepad.osplat, "vendor_holders", lambda: []),      # not the real keyboard's
                   mock.patch.object(gamepad.osplat, "open_vendor", lambda: self.dev)):
             p.start()
             self.addCleanup(p.stop)
@@ -798,7 +805,7 @@ class PanelOnFaultyKeyboard(tf.FaultBase):
         self.blocked()
         before = dict(self.dev.files)
         want = ("Profile 1 may be only partly changed: making it type was interrupted earlier, and no backup of it "
-                "from before this plugin changed it is left, so it cannot be put back. Now it {}. Nothing was "
+                "from before this tool changed it is left, so it cannot be put back. Now it {}. Nothing was "
                 'written. To go on, press "Keep profile 1 as it is" under profile 1.')
         for fn, args in ((main.restore_sync, (1,)), (main.typing_sync, (1,)), (main.backup_sync, (1,))):
             with self.subTest(fn=fn.__name__):
@@ -1017,7 +1024,7 @@ class Review3(tf.FaultBase):
                 await poll
                 return r
         r = run(both())
-        self.assertEqual(r, {"ok": False, "busy": True, "message": "The plugin is still busy with the keyboard. Try "
+        self.assertEqual(r, {"ok": False, "busy": True, "message": "Clipper Gamepad is still busy with the keyboard. Try "
                                                                    "again in a moment. Nothing was written."})
 
     # L3: the poll leaves a command-line run alone
@@ -1027,8 +1034,8 @@ class Review3(tf.FaultBase):
             for full in (True, False):
                 r = main.guarded(main.status_sync, full)
                 self.assertEqual((r["ok"], r["other"]), (False, True))
-                self.assertEqual(r["message"], "Another program (python3) is using the keyboard; this panel leaves it "
-                                               "alone until it is done.")
+                self.assertEqual(r["message"], "Another program (python3) is using the keyboard. Close it when you are done "
+                                               "with it: until then Clipper Gamepad leaves the keyboard alone.")
         self.assertTrue(self.status()["ok"])
 
     # L4: the fallback backup is named in the result
@@ -1153,7 +1160,7 @@ class OneButton(ts.SetupBase):
     def test_f1_put_back_after_a_failed_switch_says_the_mode_it_reads(self):
         again = 'press "Put the keyboard back as it was" again.'
         for pid, said in ((gamepad.PID_NORMAL, "Gamepad mode is off now, but no profile was put back yet; " + again),
-                          (None, "The keyboard is not found now. Plug it in, then " + again)):
+                          (None, "The keyboard is not found now, so no profile was put back. Plug it in, then " + again)):
             self.assertTrue(run(main.Plugin().setup())["ok"])
 
             def lost(v, store=None):
@@ -1223,7 +1230,7 @@ class OneButton(ts.SetupBase):
             "standard": 3, "racing": 4, "standard_key": "Fn+E", "racing_key": "Fn+R", "source": "proposal",
             "free": [3, 4], "free_count": 2,
             "custom": {"2": "key assignments, keys switched off", "5": "actuation file not known"}, "stale": None,
-            "since": [], "line": "Standard goes on profile 3 (Fn+E), Racing on 4 (Fn+R)."})
+            "since": [], "now": {}, "line": "Standard goes on profile 3 (Fn+E), Racing on 4 (Fn+R)."})
         self.assertEqual(s["physical"], "iso")          # the dump's property 0x0041 reads 2
         r = run(main.Plugin().setup())
         self.assertEqual(r, {"ok": True, "layouts": {"3": "standard", "4": "racing"}, "left": [], "message":
@@ -1237,10 +1244,67 @@ class OneButton(ts.SetupBase):
         self.assertEqual(s["on"], {"3": "standard", "4": "racing"})
         r = run(main.Plugin().setup({"standard": 5, "racing": None}))          # the Change dialog
         self.assertTrue(r["ok"], r)
-        self.assertEqual(self.status()["proposal"]["line"], "Standard goes on profile 5 (Fn+T); no Racing, as you chose.")
+        self.assertEqual(self.status()["proposal"]["line"], "Standard is on profile 5 (Fn+T); no Racing, as you chose.")
         self.assertTrue(run(main.Plugin().reset())["ok"])
         self.assertEqual(self.status()["proposal"]["source"], "proposal")
         self.assertEqual(self.changed(), [])
+
+    def pulled_at(self, n, fn, *args):
+        """The keyboard unplugged as step n of fn starts, and plugged in again after it -> fn's result."""
+        def pull(step, total, text):
+            self.dev.dead = self.dev.dead or step == n
+        r = main.guarded(fn, *args, pull)
+        self.dev.heal()
+        return r
+
+    def test_a_move_that_failed_names_where_the_layouts_are(self):
+        self.assertTrue(run(main.Plugin().setup())["ok"])
+        move, goes = {"standard": 1, "racing": 2}, "Standard goes on profile 1 (Fn+Q), Racing on 2 (Fn+W), as you chose."
+        self.assertFalse(self.pulled_at(3, main.setup_sync, move)["ok"])
+        s = self.status()
+        self.assertEqual((s["setup"]["layouts"], s["proposal"]["now"]), ({"3": "standard", "4": "racing"},) * 2)
+        self.assertEqual(s["proposal"]["line"], goes + " Now Standard is on profile 3 (Fn+E) and Racing is on profile 4 (Fn+R).")
+        lines = set()
+        for n in range(4, 7):                     # further on, each time from the start
+            self.assertTrue(run(main.Plugin().setup({"standard": 3, "racing": 4}))["ok"])
+            self.assertFalse(self.pulled_at(n, main.setup_sync, move)["ok"])
+            s = self.status()
+            self.assertEqual(s["setup"]["layouts"], s["on"])
+            lines.add((*s["on"].items(), s["proposal"]["line"]))
+        self.assertIn((goes + " No profile carries a complete layout now.",), lines)
+        self.assertIn((("1", "standard"), "Standard is on profile 1 (Fn+Q), Racing goes on 2 (Fn+W), as you chose."), lines)
+
+    def test_a_setup_that_stopped_between_the_layouts_names_the_one_that_is_there(self):
+        r = self.pulled_at(3, main.setup_sync, None)
+        self.assertFalse(r["ok"], r)
+        s = self.status()
+        self.assertEqual((s["setup"]["layouts"], s["proposal"]["line"]),
+                         ({"3": "standard"}, "Standard is on profile 3 (Fn+E), Racing goes on 4 (Fn+R)."))
+
+    def test_a_put_back_that_did_not_finish_is_told_by_the_status_itself(self):
+        """Also in a program opened after it: nothing but the store and the keyboard tells it."""
+        cut = ('Putting the keyboard back was interrupted. Press "Put the keyboard back as it was" to finish it; "Set up the '
+               'gamepad profiles" sets them up again instead.')
+        for n in range(2, 5):
+            with self.subTest(step=n):
+                self.assertTrue(run(main.Plugin().setup())["ok"])
+                self.assertFalse(self.pulled_at(n, main.reset_sync)["ok"])
+                self.assertEqual((self.status()["setup"]["line"], self.status()["setup"]["action"]), (cut, "finish reset"))
+                self.assertTrue(run(main.Plugin().reset())["ok"])
+                self.assertEqual(self.status()["setup"]["line"], "Not set up yet.")
+
+    def test_game_mode_settings_not_switched_off_are_told_by_the_status_also_in_a_poll(self):
+        pl = main.Plugin()
+        self.dev.fault(lambda c, f, s: c == gamepad.bp.C_GET and f in gamepad.GAME_PROPS, "drop", None)
+        self.assertTrue(run(pl.setup())["ok"])
+        for full in (True, False):
+            u = self.status(pl, full=full)["setup"]
+            self.assertEqual((u["state"], u["action"], u["line"]), ("needs the button again", "repair",
+                "The press-depth (actuation) and Rapid Trigger settings of the keyboard's own Game Mode (Fn+G) could not be "
+                "switched off, so the gamepad profiles may respond badly while it is on. Press the button to fix it."))
+        self.dev.heal()
+        self.assertTrue(run(pl.setup())["ok"])
+        self.assertEqual(self.status(pl)["setup"]["action"], "none")
 
     def test_poll_follows_the_mode_with_the_last_profiles(self):
         pl = main.Plugin()
@@ -1257,7 +1321,9 @@ class OneButton(ts.SetupBase):
         self.assertTrue(run(pl.setup())["ok"])
         s = self.status(pl)
         self.assertEqual((s["value"], s["mode"], s["setup"]["state"]), (9, "gamepad", "set up"))
-        self.assertEqual(run(pl.web_hub()), {"ok": True, "message": main.MSG_WEB_HUB})
+        self.assertEqual(run(pl.web_hub()), {"ok": True, "message": "Now open Corsair's Web Hub page "      # (the status line
+            "(https://www.corsair.com/web-hub) in Chrome, Edge or Brave. When you are done, close it and "  # says it is off)
+            'press "Set up the gamepad profiles". Until then type on profile 1, 2 or 5 (Fn+Q, Fn+W, Fn+T).'})
         s = self.status(pl, full=False)
         self.assertEqual((s["value"], s["mode"], s["setup"]["line"]),
                          (0, "normal", "Gamepad mode is off. Press the button to switch it on."))
@@ -1337,7 +1403,7 @@ class OneButton(ts.SetupBase):
         """An earlier review Q4, Q5."""
         r = run(main.Plugin().setup({"standard": 5, "racing": 4}))
         self.assertIn(" On profile 5 (Fn+T) the analog keys may react only at the keyboard's normal distance, not at a light "
-                      "touch: this tool could not change that setting there.", r["message"])
+                      "touch: this tool could not change that setting there; press Change to choose another profile.", r["message"])
         run(main.Plugin().setup({"standard": 3, "racing": None}))
         self.assertIn(" Racing is not set up, as you chose; profile 4 (Fn+R) is free for it: press Change to put it there.",
                       run(main.Plugin().setup())["message"])
@@ -1505,7 +1571,7 @@ class OneButton(ts.SetupBase):
                              "1, 2 and 5 type as before. Switch profiles with Fn+Q to Fn+T."})
         s = self.status()
         self.assertEqual(s["setup"]["state"], "set up")
-        self.assertEqual(s["proposal"]["line"], "Standard goes on profile 3 (Fn+E), Racing on 4 (Fn+R), as you chose.")
+        self.assertEqual(s["proposal"]["line"], "Standard is on profile 3 (Fn+E), Racing on 4 (Fn+R), as you chose.")
         self.assertIn("nothing was changed", run(main.Plugin().setup())["message"])
 
     def test_b4_b5_changes_made_outside_keep_the_layouts_and_a_put_back_does_not_ask_for_the_button(self):
@@ -1523,7 +1589,7 @@ class OneButton(ts.SetupBase):
         f[28036] = bytes(sec)
         s = self.status()
         self.assertEqual((s["setup"]["state"], s["proposal"]["line"], s["proposal"]["since"]),
-                         ("set up", "Standard goes on profile 3 (Fn+E), Racing on 4 (Fn+R).", [3, 4]))
+                         ("set up", "Standard is on profile 3 (Fn+E), Racing on 4 (Fn+R).", [3, 4]))
         self.assertEqual(s["setup"]["line"], "Standard on profile 3 (Fn+E), Racing on 4 (Fn+R). Profiles 3 and 4 keep "
                          "the changes made to them outside this tool; the other profiles type. Switch profiles with "
                          "Fn+Q to Fn+T.")
@@ -1558,9 +1624,9 @@ class OneButton(ts.SetupBase):
         def own(key):                                   # the user gives a key of profile 3 an own action
             f[amap] = bp.assignment_map([], [e for e in bp.parse_assignment_map(good[amap]) if e[0] != key]
                                         + [(key, [(0, 28060, bp.OPT_PRESS_RELEASE, 0)])])
-        own(25)                                         # v, in no layout; and w at 1.0 mm
+        own(25)                                         # v, and z at 1.0 mm, both in no layout
         a = bytearray(f[28025])
-        a[bp.actuation_entries(bytes(a))[W]] = 10
+        a[bp.actuation_entries(bytes(a))[gamepad.KEYS["z"]]] = 10
         f[28025] = bytes(a)
         self.set_mode(0)
         s = run(p.status(True))
@@ -1588,7 +1654,8 @@ class OneButton(ts.SetupBase):
         self.assertEqual(s["setup"]["line"], "Every profile from 2 to 5 carries your own key settings or a gamepad "
                                              "layout. Press Change to choose where the layouts go.")
         self.assertEqual((s["proposal"]["line"], s["on"]), ("Every profile from 2 to 5 carries your own key settings or a "
-                                                            "gamepad layout. Choose where the layouts go.", {"4": "racing"}))
+                                                            "gamepad layout. Choose where the layouts go. Now Racing is on "
+                                                            "profile 4 (Fn+R).", {"4": "racing"}))
 
     def test_no_destination_asks_for_change_not_the_button(self):
         self.assertEqual(main.setup_line("needs the button again", None, gamepad.NO_FREE.format(n=5), ""),
@@ -1666,7 +1733,7 @@ class FourCases(ts.SetupBase):
 
     def press(self, fn, *a):
         r = main.guarded(fn, *a)
-        self.assertNotRegex(r["message"], self.PLAIN)
+        self.assertNotRegex(r["message"].replace(gamepad.WEB_HUB_PAGE, ""), self.PLAIN)
         return r
 
     def test_foreign_profile_then_reset(self):
@@ -1753,10 +1820,10 @@ class FourCases(ts.SetupBase):
                                       "again.")
         self.assertEqual(self.press(main.setup_sync, {"standard": 3, "racing": None}), {
             "ok": False, "layouts": {}, "left": [], "message": "Profile 2 could not be read, so nothing was changed; "
-            "unplug and replug the keyboard, then press the button again."})
+            "press the button again, and if that does not help, unplug and replug the keyboard first."})
         self.assertEqual(self.press(main.reset_sync), {
-            "ok": False, "left": [], "message": "Profile 2 could not be read, so no profile was put back; unplug and "
-            "replug the keyboard, then press \"Put the keyboard back as it was\" again. Gamepad mode is off; whether "
+            "ok": False, "left": [], "message": "Profile 2 could not be read, so no profile was put back; press "
+            "\"Put the keyboard back as it was\" again, and if that does not help, unplug and replug the keyboard first. Gamepad mode is off; whether "
             "profile 2 types could not be checked."})
         self.assertEqual(self.changed(), [])
         self.dev.heal()                                           # the replug

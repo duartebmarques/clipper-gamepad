@@ -1,8 +1,8 @@
 // Pure view logic of the panel (no React, no Steam): unit-tested by tests/model.test.ts.
 // The panel, top to bottom: the status line with one small "Change" beside it (and, when the status does not say it,
-// where the layouts go); the keyboard picture of both layouts with a short legend; one button, quiet once everything is
-// set up; "Use Corsair Web Hub" while gamepad mode is on; the progress of a running job; one message line; "Put the
-// keyboard back as it was". What to do next always stands in the status line and names its button by its label.
+// where the layouts go), or the running job's note and progress, or the failure of the last one; the keyboard picture of
+// both layouts with a short legend; one button, gone once everything is set up; "Use Corsair Web Hub" while gamepad mode
+// is on; "Put the keyboard back as it was". What to do next always stands on top and names its button by its label.
 // Everything else happens inside the backend's setup and reset.
 
 export type Mode = "normal" | "gamepad" | "unknown" | "absent";
@@ -48,6 +48,8 @@ export interface Status {
   busy?: boolean;          // the plugin is running a job (this panel's or another one's)
   progress?: Progress | null;   // with busy: the job's step
   other?: boolean;         // another program has the keyboard open: not read (message says which)
+  access?: boolean;        // the desktop window only: this user may not open the keyboard, and allow_access() can change that
+  replug?: boolean;        // with access: it did; what is left is to unplug and replug the keyboard
   reachable?: boolean;     // a session with the keyboard was opened by this read
   mode: Mode;
   active_profile: number | null;
@@ -85,7 +87,7 @@ export interface Layouts { ok: boolean; layouts?: Layout[]; message: string }
 /** The Change dialog's pick: sent with the press; racing null = no Racing. */
 export interface Choice { standard: number; racing: number | null }
 
-export type Job = "setup" | "reset" | "webhub";
+export type Job = "setup" | "reset" | "webhub" | "access";
 
 export const PROFILES = [1, 2, 3, 4, 5];
 export const PROFILE_KEYS = ["Q", "W", "E", "R", "T"];
@@ -95,6 +97,8 @@ export const PROGRESS_MS = 500;
 export const READING = "Reading the keyboard…";
 export const ABSENT = "Keyboard not found. Plug it in.";
 export const UNREADABLE = "Could not read the keyboard.";
+export const NO_REPLY = "Clipper Gamepad does not answer. Close it and open it again.";
+export const NO_RESULT = "Clipper Gamepad did not answer. Try again.";
 export const WORKING = "Working…";
 export const SETUP_LABEL = "Set up the gamepad profiles";
 export const CHOOSE_LABEL = "Choose where the layouts go";
@@ -106,8 +110,8 @@ export const NO_RACING = "Racing has no free profile: press Change to pick one."
 export const RESET_LABEL = "Put the keyboard back as it was";
 export const RESET_CONFIRM = {
   title: "Put the keyboard back as it was?",
-  body: "Every profile goes back to how it was before this plugin changed it, keeping changes made to it since " +
-    "in other software, and Gamepad mode turns off, so the keyboard types normally again.",
+  body: "Only what Clipper Gamepad changed is undone: its gamepad layouts go, and the key settings they replaced come " +
+    "back. Changes you made in other software are kept. Gamepad mode turns off and the keyboard types normally.",
   ok: "Put it back",
 };
 export const DIALOG = {
@@ -116,21 +120,25 @@ export const DIALOG = {
   racing: "Racing",
   none: "none",
   ok: "Use these",
+  move: "Move the layouts",      // once set up: the press does it at once
   kept: "A profile with your own key settings is saved first and comes back with \"Put the keyboard back as it was\".",
   same: "Standard and Racing cannot share a profile.",
 };
 /** The top line while a job runs. */
 export const RUNNING: Record<Job, string> = {
   setup: "Setting up.", reset: "Putting the keyboard back.", webhub: "Switching gamepad mode off.",
+  access: "Waiting for your password in the system's window.",
 };
+export const ACCESS_LABEL = "Allow access";
+export const AGAIN_LABEL = "Try again";
+export const COPY = { label: "Copy", done: "Copied", failed: "Press Ctrl+C" };    // failed: the command is selected then
+export const MODE_ON = "Gamepad mode is on.";
 export const NOT_UNPLUG = "The keyboard may reconnect; do not unplug it.";
 export const STARTING = "Starting";
 export const NO_PICTURE = "The layout picture could not be read.";
 export const HALF_CAPTION = { left: "Left half of the keyboard", right: "Right half" };
-export const LEGEND = ["Blue = analog: reacts to how far you press",
-                       "L left stick · R right stick · D d-pad",
-                       "Quick = Steam's Quick Access menu (the ... button)",
-                       "Other keys do nothing on these two profiles"];
+export const LEGEND = ["Blue = analog: reacts to how far you press", "L left stick · R right stick · D d-pad",
+  "Quick = Steam's Quick Access menu (the ... button)", "Other keys do nothing here"];    // one line in a wide window
 
 export function fnKey(p: number): string {
   return `Fn+${PROFILE_KEYS[p - 1] ?? "?"}`;
@@ -159,6 +167,7 @@ export function statusLine(s: Status | undefined, job: Job | null = null, choice
                            last: Result | null = null): string {
   if (job || s?.busy) {
     const j = runningJob(s, job);
+    if (j === "access") return RUNNING[j];             // it does not touch the keyboard
     return `${j ? RUNNING[j] : WORKING} ${NOT_UNPLUG}`;
   }
   if (!s) return READING;
@@ -168,6 +177,7 @@ export function statusLine(s: Status | undefined, job: Job | null = null, choice
   if (!u) return READING;
   const next = webHubNext(s, last);
   if (next) return `${u.reason} ${next}`;
+  if (u.state === "set up" && s.mode === "gamepad") return `${MODE_ON} ${u.line}`;
   const press = `Press "${buttonLabel(s, choice, null)}"`;
   const act = {
     "finish setup": `${press} to finish it.`,
@@ -178,50 +188,78 @@ export function statusLine(s: Status | undefined, job: Job | null = null, choice
   return act ? [u.reason, act, u.note].filter(Boolean).join(" ") : u.line;   // the others name their button themselves
 }
 
+/** The keyboard was read: what the status says about it is so now. */
+export function readable(s: Status | undefined): boolean {
+  return !!s && s.ok && !s.busy && s.mode !== "absent" && !!s.setup;
+}
+
+/** The last failure while it may be shown: not while the keyboard cannot be read (its status alone says what to do then, and
+ *  the button a failure names is not there), except that Allow access is about just that. */
+function shownFailure(s: Status | undefined, job: Job | null, last: Result | null): Result | null {
+  if (job || !last || last.ok) return null;
+  return (last.job === "access" ? s?.access : readable(s)) ? last : null;
+}
+
+/** The text on top: the status line, or in its place how the last press failed, once and in full but for what the panel
+ *  shows beside it (warn: icon and amber). */
+export function topLine(s: Status | undefined, job: Job | null, choice: Choice | null,
+                        last: Result | null): { text: string; warn: boolean } {
+  const f = shownFailure(s, job, last);
+  return f ? { text: unsaid(f.message) || f.message, warn: true } : { text: statusLine(s, job, choice, last), warn: false };
+}
+
+/** The last result and the pick that waits, kept outside the panel; line: what the status said right after the result
+ *  (null: the keyboard was not read since). */
+export interface Kept { last: Result | null; line: string | null; choice: Choice | null }
+
+/** What is left of them at a new status. A failed Allow access is over once the access rule is there, or the keyboard was
+ *  read. Else only a status that read all of the keyboard ends anything ("replug": a profile gave no answer): a pick that
+ *  is carried out; a failure whose job's goal is met after all; a result once the status says something else than right
+ *  after it. Web Hub's next step has its own end (newsLine): the mode's status changes while Web Hub is used. */
+export function settle(k: Kept, s: Status | undefined): Kept {
+  if (k.last?.job === "access" && s?.replug) return { ...k, last: null, line: null };
+  if (!s || !readable(s) || s.setup!.action === "replug") return k;
+  const choice = k.choice && pickAfter(s, k.choice), last = k.last, now = statusLine(s);
+  if (!last || (last.job === "webhub" && last.ok)) return { ...k, choice };
+  const met = !last.ok && (last.job === "setup" ? s.setup!.action === "none" && !choice
+    : last.job === "reset" ? s.setup!.state === "not set up" : last.job === "webhub" ? s.mode !== "gamepad" : true);
+  return met || (k.line !== null && k.line !== now) ? { last: null, line: null, choice } : { last, line: now, choice };
+}
+
 /** Whether the next status read must read the profiles too: until the last one read the keyboard well (unplugged, held by
  *  Web Hub, or a profile that gave no answer: what was known before is outdated once that is over). */
 export function needsFull(last: Status | undefined): boolean {
   return !last?.ok || last.setup?.action === "replug";
 }
 
-/** The sentence under the status line, or "": the user's pick from the Change dialog (not yet sent); once set up only
- *  what the status line does not say (it names the profiles); where the layouts are when the button is needed again;
- *  else the backend's proposal sentence (which says "as you chose" for a pick it keeps, and why an earlier pick is
- *  not used). Nothing while the keyboard is put back, or while finishing that is what to press for. */
-export function destinationLine(s: Status | undefined, choice: Choice | null, job: Job | null = null): string {
+/** The sentence under the status line, or "": the user's pick from the Change dialog (not yet sent; one the backend knows
+ *  from a press that failed, in its words, which also say where the layouts are now); once set up only what the status
+ *  line does not say (it names the profiles); else the backend's sentence on where the layouts are or go. Nothing while
+ *  the keyboard is put back, or while finishing that is what to press for. failed: a failure stands in the status line's
+ *  place, so this says where the layouts are. */
+export function destinationLine(s: Status | undefined, choice: Choice | null, job: Job | null = null, failed = false): string {
   if (runningJob(s, job) === "reset") return "";
-  if (choice) {
+  const pr = s?.proposal;
+  if (choice && !(pr?.source === "choice" && pr.standard === choice.standard && pr.racing === choice.racing)) {
     const std = `Standard goes on profile ${choice.standard} (${fnKey(choice.standard)})`;
     return choice.racing === null ? `${std}; no Racing, as you chose.`
       : `${std}, Racing on ${choice.racing} (${fnKey(choice.racing)}), as you chose.`;
   }
-  const pr = s?.proposal;
   if (s?.setup?.action === "finish reset") return "";
-  if (s?.setup?.state === "set up") return pr && pr.racing === null && pr.source !== "choice" ? NO_RACING : "";
-  return placedLine(s) ?? pr?.line ?? "";
-}
-
-/** The keyboard carries the layouts exactly where one press puts them (e.g. gamepad mode is off): where they are;
- *  null otherwise, and after an interrupted change (the proposal says what one press does). */
-function placedLine(s: Status | undefined): string | null {
-  const u = s?.setup, pr = s?.proposal;
-  if (!u?.layouts || !pr || s?.interrupted?.length || (pr.racing === null && pr.source !== "choice")) return null;
-  const at = (n: string) => Number(Object.keys(u.layouts!).find((p) => u.layouts![p] === n) ?? 0) || null;
-  const std = at("standard"), rac = at("racing");
-  if (!std || std !== pr.standard || rac !== pr.racing) return null;
-  return rac ? `Standard is on profile ${std}, Racing on ${rac}.` : `Standard is on profile ${std}; no Racing.`;
+  if (s?.setup?.state === "set up" && !failed) return pr && pr.racing === null && pr.source !== "choice" ? NO_RACING : "";
+  return pr?.line ?? "";
 }
 
 /** The keyboard can be talked to, or this panel's job runs (the keyboard reconnects during it). */
 export function showControls(s: Status | undefined, job: Job | null): boolean {
-  return job !== null || (!!s && s.ok && s.mode !== "absent");
+  return (job !== null && job !== "access") || (!!s && s.ok && s.mode !== "absent");
 }
 
 /** Change and the sentence under the status line: in every state the keyboard can be set up from, also after the setup (the
- *  option to change by hand): Change, then the button, moves the layouts. Also
- *  while a job runs (Change is disabled then), so that the picture below does not jump. */
+ *  option to change by hand): Change, then the button, moves the layouts. While a job shows its progress, that takes
+ *  their place, about as high, so that the picture below does not jump. */
 export function showDestination(s: Status | undefined, job: Job | null): boolean {
-  return showControls(s, job) && !!s?.proposal && !!s?.setup;
+  return showControls(s, job) && !showProgress(s, job) && !!s?.proposal && !!s?.setup;
 }
 
 /** No free profile and no pick yet: the button opens the Change dialog instead of running. */
@@ -245,9 +283,48 @@ export function buttonLabel(s: Status | undefined, choice: Choice | null, job: J
   return needsChoice(s, choice) ? CHOOSE_LABEL : SETUP_LABEL;
 }
 
-/** Nothing is left for the main button to do: it stays pressable, but does not look like a step still missing. */
-export function mainQuiet(s: Status | undefined, choice: Choice | null, job: Job | null): boolean {
-  return s?.setup?.action === "none" && !choice && job !== "setup";
+export type Button = "main" | "reset" | "webhub" | "change" | "access";
+
+/** The one button to press now: the job's that runs, else the one the text on top names first, else the main one while there
+ *  is something for it to do. The desktop window draws it blue and keeps it in view. */
+export function askedButton(s: Status | undefined, job: Job | null, choice: Choice | null,
+                            top: { text: string; warn: boolean }): Button | null {
+  const j = runningJob(s, job);
+  if (j) return j === "setup" ? "main" : j;
+  if (s?.access) return s.replug || splitCommand(top.text)[1] ? null : "access";
+  if (!s || !showControls(s, job)) return null;
+  if (choice && !top.warn) return "main";
+  const named = /\bpress (?:"([^"]+)"|Change\b)/i.exec(top.text);
+  if (named) return named[1] === RESET_LABEL ? "reset" : named[1] === WEB_HUB_LABEL ? "webhub" : named[1] ? "main" : "change";
+  return needsChoice(s, choice) || s.setup?.action === "setup" ? "main" : null;
+}
+
+/** A failure on top names this button: it is then there, whatever else the status calls for. */
+export function names(top: { text: string; warn: boolean }, label: string): boolean {
+  return top.warn && top.text.includes(`"${label}"`);
+}
+
+/** The main button: not there when nothing is left for it to do (all is set up and no pick waits). */
+export function showMain(s: Status | undefined, choice: Choice | null, job: Job | null): boolean {
+  if (job === "setup") return true;
+  if (!showControls(s, job) || (job !== null && !s?.setup)) return false;     // the keyboard reconnects during a job
+  return s?.setup?.action !== "none" || choice !== null;
+}
+
+/** "Allow access": this user may not open the keyboard, and the desktop window can change that. */
+export function showAccess(s: Status | undefined, job: Job | null): boolean {
+  return job === "access" || !!s?.access;
+}
+
+/** Its label: another way is named beside it after some failures (the terminal command), so it says that it is a retry. */
+export function accessLabel(top: { text: string }): string {
+  return splitCommand(top.text)[1] ? AGAIN_LABEL : ACCESS_LABEL;
+}
+
+/** A text and the terminal command it ends with ("" without one), which is shown on a line of its own. */
+export function splitCommand(text: string): [string, string] {
+  const at = text.search(/\bsudo /);
+  return at < 0 ? [text, ""] : [text.slice(0, at).trimEnd(), text.slice(at)];
 }
 
 /** "Use Corsair Web Hub" (gamepad mode off, the state in which Web Hub finds the keyboard): only while there is a
@@ -272,9 +349,9 @@ export function progressView(p: Progress | null | undefined): { head: string; te
 }
 
 /** The progress to show: this panel's setup or reset, or a job the plugin already runs (the panel was reopened during
- *  it). Web Hub's one step has none. */
+ *  it). Web Hub's one step and Allow access have none. */
 export function showProgress(s: Status | undefined, job: Job | null): boolean {
-  return job === null ? !!s?.busy : job !== "webhub";
+  return job === null ? !!s?.busy : job === "setup" || job === "reset";
 }
 
 /** A progress() reply says the plugin's job has ended while this panel runs none (the panel was reopened during
@@ -286,24 +363,56 @@ export function jobEnded(reply: { busy: boolean } | null | undefined, job: Job |
 /** The Change dialog's pick after a job: a setup or reset that ended well has used or dropped it (the backend keeps a
  *  pick it set up); anything else leaves it for the next press. */
 export function choiceAfter(job: Job, ok: boolean, choice: Choice | null): Choice | null {
-  return ok && job !== "webhub" ? null : choice;
+  return ok && (job === "setup" || job === "reset") ? null : choice;
 }
 
-/** The one message line: the last result, unless a job runs (the status line says so) or it is Web Hub's next step, which
- *  the status line shows, or which is over once gamepad mode is on. warn: it failed (icon and amber). */
-export function messageLine(s: Status | undefined, job: Job | null, last: Result | null): { text: string; warn: boolean } | null {
-  if (job || s?.busy || !last) return null;
-  if (last.job === "webhub" && last.ok && (webHubNext(s, last) || s?.mode === "gamepad")) return null;
-  return { text: last.message, warn: !last.ok };
+// What a setup's result says and the panel shows anyway: where the layouts are (the status line or the sentence under it),
+// how to switch profiles, that Racing has no profile. Any other sentence stays, unless the status line has it word for word.
+const SAID = [/^(Standard|Racing) is (now |already )?on profile /, /^Switch profiles with /, /^Gamepad mode is on again\./,
+  /^The gamepad layouts are where they were\./, /^Racing has no free profile; press Change /];
+
+function unsaid(message: string, line = ""): string {
+  return message.split(/(?<=\.) (?=[A-Z])/).filter((t) => !SAID.some((r) => r.test(t)) && !line.includes(t)).join(" ");
 }
 
-/** A press's reply, its button named by its label; a missing or malformed one becomes a readable Result. */
+/** The line under the status line, or "": what a press that went well has to say beyond it. Web Hub's next step stands in
+ *  the status line itself, or is over once gamepad mode is on. */
+export function newsLine(s: Status | undefined, job: Job | null, last: Result | null): string {
+  if (job || !readable(s) || !last?.ok || last.job === "access") return "";
+  if (last.job === "webhub") return webHubNext(s, last) || s!.mode === "gamepad" ? "" : last.message;
+  return last.job === "setup" ? unsaid(last.message, statusLine(s)) : last.message;
+}
+
+// What a failure says was in the way. It is shown once the keyboard can be read again (topLine), so that is over by then.
+const OVER: [RegExp, string][] = [
+  [/The keyboard is there, but this user may not open it\. Allow access once: [^.]*\./, "The keyboard could not be opened."],
+  [/Keyboard not found\. Plug it in\./, "The keyboard was not found."],
+  [/Could not talk to the keyboard\. Replug it\./, "The keyboard could not be reached."],
+  [/The keyboard does not answer\. Replug it(, then try again)?\./, "The keyboard did not answer."],
+  [/(Another program(?: \([^)]*\))?) is using the keyboard(, for example Web Hub in a browser)?\. Close it(, then try again)?\./,
+    "$1 was using the keyboard$2."],
+  [/(Another program(?: \([^)]*\))?) is using the keyboard(, for example Web Hub in a browser)?\. Close it, then press/,
+    "$1 was using the keyboard$2. Press"],
+  [/The keyboard is not found now(, so no profile was put back)\. Plug it in, then press/, "The keyboard was not found$1. Press"],
+  [/ The keyboard is not found now, so whether gamepad mode is on cannot be seen\./i, ""],
+  [/, and gamepad mode is in a state this tool cannot see \(the keyboard is not found now\)/, ""],
+  [/; the keyboard is not found now(?=;)/, ""],
+];
+
+/** A press's reply, its button named by its label; a missing or malformed one becomes a readable Result. A failure names
+ *  the button that helps: the backend's "try again" is the button that was pressed. */
 export function asResult(r: unknown, job: Job): Result {
-  if (r && typeof r === "object" && "ok" in r && "message" in r) {
-    return { ...(r as Result), job, message: nameButton(String(r.message)) };
+  const label = { setup: SETUP_LABEL, reset: RESET_LABEL, webhub: WEB_HUB_LABEL, access: ACCESS_LABEL }[job];
+  const reply = r && typeof r === "object" && "ok" in r && "message" in r ? r as Result : { ok: false, message: NO_RESULT };
+  let text = nameButton(String(reply.message));
+  if (!reply.ok) {
+    if (job !== "access") {
+      for (const [is, was] of OVER) text = text.replace(is, was);
+      if (!/\bpress |\btry again\b/i.test(text)) text += " Try again.";
+    }
+    text = text.replace(/\b(t)ry again\b/gi, (_, t) => `${t === "T" ? "Press" : "press"} "${label}" again`);
   }
-  const label = { setup: SETUP_LABEL, reset: RESET_LABEL, webhub: WEB_HUB_LABEL }[job];
-  return { ok: false, job, message: `No reply from the plugin. Close and reopen this menu, then press "${label}" again.` };
+  return { ...reply, job, message: text };
 }
 
 // --- The Change dialog ------------------------------------------------------------------------------------------
@@ -311,19 +420,33 @@ export const NONE = 0;     // the Racing list's "none" (Steam's Dropdown finds t
 
 export interface Option { data: number; label: string }
 
-export function profileOptions(pr: Proposal | null | undefined, racing: boolean): Option[] {
-  const opts = PROFILES.map((n) => ({ data: n, label: `${n} - ${optionWord(pr?.custom?.[String(n)])}` }));
+/** on: the layouts on the keyboard now (Setup.layouts). */
+export function profileOptions(pr: Proposal | null | undefined, racing: boolean, on: Record<string, string> = {}): Option[] {
+  const opts = PROFILES.map((n) => ({ data: n, label: `${n} - ${optionWord(pr?.custom?.[n], on[n])}` }));
   return racing ? [...opts, { data: NONE, label: DIALOG.none }] : opts;
 }
 
-/** A profile's word in the dialog, from the backend's custom words (gamepad.CUSTOM): a profile the setup leaves as it
- *  is says so (choosing it is refused with a sentence that says why); one the backend could not read says that. */
-export function optionWord(custom: string | undefined): string {
+const SINCE = "changed outside this tool since", NO_COPY = "no copy from before";
+
+/** A profile's word in the dialog, short enough for the list: the layout it holds; else from the backend's custom words
+ *  (gamepad.CUSTOM). A profile the setup leaves as it is says so (pickNote says why); one the backend could not read
+ *  says that. */
+export function optionWord(custom: string | undefined, layout?: string): string {
+  if (layout) return `${layout === "standard" ? DIALOG.standard : DIALOG.racing} now`;
   if (!custom) return "free";
-  if (custom.includes("changed outside this tool since")) return "left as it is: changed outside this tool since";
-  if (custom.includes("no copy from before")) return "left as it is: no copy from before";
+  if (custom.includes(SINCE) || custom.includes(NO_COPY)) return "left as it is";
   if (custom.includes("could not be read")) return "could not be read";
-  return "your own key settings, kept in a backup";
+  return "your settings";
+}
+
+/** Why a picked profile is "left as it is", or null. */
+export function pickNote(pr: Proposal | null | undefined, on: Record<string, string>, picks: number[]): string | null {
+  for (const n of picks) {
+    const c = on[n] ? "" : pr?.custom?.[n] ?? "";
+    if (c.includes(SINCE)) return `Profile ${n} stays as it is: it was changed outside this tool since.`;
+    if (c.includes(NO_COPY)) return `Profile ${n} stays as it is: there is no copy of it from before.`;
+  }
+  return null;
 }
 
 /** What the dialog shows first: the pick not yet sent, else the proposal, else 3 and 4 (no free profile). */
@@ -340,6 +463,19 @@ export function choiceProblem(standard: number, racing: number): string | null {
 
 export function toChoice(standard: number, racing: number): Choice {
   return { standard, racing: racing === NONE ? null : racing };
+}
+
+/** The pick that waits for the press; null when all is set up and the layouts are where it puts them: nothing to do.
+ *  (Racing left out because no profile was free is not yet the user's choice: that pick is sent.) */
+export function pickAfter(s: Status | undefined, pick: Choice): Choice | null {
+  const pr = s?.proposal;
+  return s?.setup?.action === "none" && pick.standard === pr?.standard && pick.racing === pr.racing &&
+    (pick.racing !== null || pr.source === "choice") ? null : pick;
+}
+
+/** Once set up the dialog's press moves the layouts itself; before that the pick waits for the main button. */
+export function movesAtOnce(s: Status | undefined): boolean {
+  return s?.setup?.state === "set up";
 }
 
 /** The option a dropdown reports. Steam's Dropdown calls onChange(option, dropdown, event) with the option object
@@ -361,6 +497,7 @@ export const UNIT = 18;          // px per key unit across, in the picture's own
 export const ROW_H = 18;         // px per row
 export const BOARD_UNITS = 15;   // key units across the whole keyboard
 export const HALF_UNITS = 8;     // key units across each of the two stacked halves of the picture
+export const WHOLE_FROM = 600;   // px of width from which the picture is one whole keyboard (Steam's menu gives about 270)
 export const MIN_VISIBLE = 0.75; // units of a key that must lie inside a half for it to be drawn there
 export const ROWS = 5;
 
@@ -493,6 +630,12 @@ export const WORD_SIZE = 6;      // Select, Start, Steam, Quick: the largest at 
 export function faceSize(f: { label: string; role: Role }, width: number): number {
   if (f.label.length > 2) return WORD_SIZE;
   return Math.min(9, (width - 3) / (0.78 * faceText(f).length));
+}
+
+/** Racing has a place: the pick's, else the proposal's; null while the profiles are not read. */
+export function hasRacing(s: Status | undefined, choice: Choice | null): boolean | null {
+  const p = choice ?? s?.proposal;
+  return p ? p.racing !== null || p.standard === null : null;
 }
 
 /** The second layout in one short sentence (one line of the panel for the shipped two): what it does differently from the first; "" without a second layout. */

@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 dist/
+desktop/out/
 decky/node_modules/
 decky/out/
 decky/py_modules/

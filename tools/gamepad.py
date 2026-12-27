@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bragi_proto as bp
 import osplat
 
-VERSION = "0.3.2"                               # same as decky/package.json (a test checks it)
+VERSION = "0.4.0"                               # same as decky/package.json (a test checks it)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.abspath(__file__)
 
@@ -542,8 +542,9 @@ def manifest(dirpath):
 # be half-written: backup refuses to take a new "original" of it, apply, typing and restore use the
 # backup the marker names, status names it, and the next command puts host mode back and cycles.
 # hostmode-left.json: a run could not take the keyboard out of host-controlled mode.
-# unfinished-run.json: which of the two one-action commands (setup, reset) began to write and has not finished, so
-# that every hint names the command that finishes it (write_run; a marker names only the step it was in).
+# unfinished-run.json: which of the two one-action commands (setup, reset) began to change the keyboard, the switch of
+# gamepad mode included, and has not done all it is for, so that status and every hint name the command that finishes it
+# (WriteGate.begin; a marker names only the step it was in).
 HOSTMODE_MARKER = "hostmode-left.json"
 RUN_FILE = "unfinished-run.json"
 GAME_FILE = "game-mode.json"  # GAME_PROPS as the first setup that switched one off found them; reset deletes it
@@ -592,6 +593,16 @@ def marker_hold(marker):
             and not isinstance(d, bool) and 0 <= d <= 255}
 
 
+def marker_kept(marker):
+    """{fid: bytes} that an interrupted put-back was leaving in place of its backup's (write_marker's kept); {} for a marker
+    of an earlier version."""
+    kept = (marker or {}).get("kept")
+    try:
+        return {int(fid): bytes.fromhex(d) for fid, d in kept.items()} if isinstance(kept, dict) else {}
+    except (TypeError, ValueError):
+        return {}
+
+
 def marker_layout(marker):
     """The name of the shipped layout an interrupted apply was writing, else None."""
     path = (marker or {}).get("layout")
@@ -616,21 +627,50 @@ def write_json(path, data):
     os.replace(tmp, path)
 
 
-def write_run(store, command):
-    """Record that setup or reset begins to write (WriteGate)."""
-    write_json(os.path.join(store, RUN_FILE), {
-        "command": command, "started": datetime.datetime.now().astimezone().isoformat(timespec="seconds")})
+def write_undoable(path, data):
+    """write_json -> a function that puts the file back as it was before (none, or an earlier run's)."""
+    try:
+        with open(path, "rb") as f:
+            before = f.read()
+    except FileNotFoundError:
+        before = None
+    write_json(path, data)
+
+    def undo():
+        if before is None:
+            if os.path.exists(path):
+                os.remove(path)
+            return
+        with open(path + ".tmp", "wb") as f:
+            f.write(before)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(path + ".tmp", path)
+    return undo
 
 
-def read_run(store):
-    """"setup" or "reset" when that command began to write and did not finish, else None. Without a usable record: the
-    command of the newest marker, so that every hint names the same one."""
+def write_run(store, command, game=()):
+    """Record that setup or reset is unfinished (game: setup did all but switch these settings of Game Mode off,
+    game_off "open") -> the undo for a run that changed nothing (write_undoable)."""
+    return write_undoable(os.path.join(store, RUN_FILE), {
+        "command": command, "game": list(game),
+        "started": datetime.datetime.now().astimezone().isoformat(timespec="seconds")})
+
+
+def run_record(store):
+    """RUN_FILE's fields; {} without a usable record."""
     try:
         with open(os.path.join(store, RUN_FILE), encoding="utf-8") as f:
             d = json.load(f)
     except (OSError, ValueError):
-        d = None
-    c = d.get("command") if isinstance(d, dict) else None
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def read_run(store):
+    """"setup" or "reset" when that command began to change the keyboard and did not finish, else None. Without a usable
+    record: the command of the newest marker, so that every hint names the same one."""
+    c = run_record(store).get("command")
     if isinstance(c, str) and c in RUNS:
         return c
     runs = [(str(m.get("started", "")), m["run"]) for m in read_markers(store).values() if m.get("run") in ("setup", "reset")]
@@ -664,37 +704,24 @@ def write_game(store, values):
         os.remove(path)
 
 
-def game_unfinished(store):
-    """True when a reset that did not finish still has Game Mode's settings to put back."""
-    return bool(read_game(store)) and read_run(store) == "reset"
+def game_left(store, values):
+    """The names of Game Mode's own settings that a setup could not switch off (write_run's game) and that still cannot be
+    read (values: game_values now): one that can be read tells by itself whether it is on (game_on)."""
+    left = run_record(store).get("game")
+    return [n for p, n in GAME_PROPS.items() if isinstance(left, list) and n in left and values.get(p) is None]
 
 
-def write_marker(store, ctx, command, backup_dir, layout=None, hold=None, run=None):
+def write_marker(store, ctx, command, backup_dir, layout=None, hold=None, run=None, kept=None):
     """Write the marker (hold: {key: actuation distance} that the run leaves as it is, apply_one; run: "setup" or
-    "reset" when the step is part of that command, else None); -> a function that
+    "reset" when the step is part of that command, else None; kept: {fid: bytes} a put-back leaves other than the backup has
+    them, with the user's later changes: the run that finishes it writes the same); -> a function that
     puts the marker file back as it was before (none, or an earlier run's), for a command that turns out to have
     written nothing."""
-    path = marker_path(store, ctx["fid"])
-    try:
-        with open(path, "rb") as f:
-            before = f.read()
-    except FileNotFoundError:
-        before = None
-    write_json(path, {
+    return write_undoable(marker_path(store, ctx["fid"]), {
         "command": command, "profile": ctx["profile"], "profile_fid": ctx["fid"], "backup": backup_dir,
         "layout": layout, "hold": hold or {}, "run": run,
+        "kept": {str(fid): d.hex() for fid, d in (kept or {}).items()},
         "started": datetime.datetime.now().astimezone().isoformat(timespec="seconds")})
-
-    def undo():
-        if before is None:
-            clear_marker(store, ctx["fid"])
-            return
-        with open(path + ".tmp", "wb") as f:
-            f.write(before)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(path + ".tmp", path)
-    return undo
 
 
 def clear_marker(store, pfid):
@@ -869,9 +896,15 @@ class WriteGate:
     fids: the profile files this command may write; only a marker of one of them (or hostmode-left.json)
     makes host-controlled mode this tool's own, so a stale marker of another profile does not hide
     another program.
-    run: "setup" or "reset": recorded as unfinished once the checks passed (write_run)."""
+    run: "setup" or "reset": recorded as unfinished once the checks passed (begin)."""
     def __init__(self, k, store, fids=(), run=None):
         self.k, self.store, self.done, self.note, self.fids, self.run = k, store, False, "", set(fids), run
+        self.undo = None                         # begin's: the run's record as it was before
+
+    def begin(self):
+        """Record the run (write_run), once: before the first thing it changes, the switch of gamepad mode included."""
+        if self.run and self.undo is None:
+            self.undo = write_run(self.store, self.run)
 
     def check(self):
         """The checks alone, only reading: Busy as above, else the keyboard's operating mode (GET P_MODE)."""
@@ -904,8 +937,7 @@ class WriteGate:
             self.note = f"first put the keyboard back from {'its writing' if self.run else 'host-controlled'} mode"
         if mode is not None:
             clear_host_left(self.store)
-        if self.run:
-            write_run(self.store, self.run)
+        self.begin()
         self.done = True
         return self.note
 
@@ -1043,10 +1075,9 @@ def cmd_status(profile=None, store=None):
             + "; proposal: " + proposal_text(pr)
             # host-controlled mode without a record of this tool is another program's (pending_warning says so)
             + "; setup: " + verdict_text(setup_verdict(pid == PID_PAD, [f[0] for f in facts],
-                                                       bool(read_markers(store)) or host_left(store)
-                                                       or game_unfinished(store),
+                                                       bool(read_markers(store)) or host_left(store),
                                                        [f[1] for f in facts], dest_of(pr), pr["on"], pr["since"], press,
-                                                       value, run, game_on(game)))
+                                                       value, run, game_on(game), game_left(store, game)))
             + plain_warning(pid, value, act, words)
             + pending_warning(store, mode))
 
@@ -1142,15 +1173,18 @@ def game_off(k, store, gate):
     """setup: Game Mode's own settings off (GAME_PROPS), so that the gamepad profiles work the same with Game Mode on.
     What was found is recorded before the first write, and a value already recorded is never replaced (a later setup finds
     this tool's own 0). -> game_set's result; a setting that cannot be read, or holds a value reset could not write
-    back, is left alone and counts as failed."""
+    back, is left alone and counts as failed. "open": the names of those that a later press can still switch off, so not
+    one with such a value or one the keyboard answers that it does not have."""
     try:
         found = game_values(k)
         want = {p: 0 for p, v in found.items() if v == 1}
         if want:
             write_game(store, {**{p: v for p, v in found.items() if v in (0, 1)}, **read_game(store)})
         out = game_set(k, want, gate)
+        out["open"] = [GAME_PROPS[p] for p, v in found.items()
+                       if p in out["kept"] or (v is None and not k.answers(p))]
     except OSError as e:                         # the keyboard is gone, or the record cannot be written: no SET without it
-        return {"done": [], "failed": list(GAME_PROPS.values()), "kept": {},
+        return {"done": [], "failed": list(GAME_PROPS.values()), "open": list(GAME_PROPS.values()), "kept": {},
                 "details": [f"Game Mode overrides not changed: {e}"]}
     for p, v in found.items():
         if v not in (0, 1):
@@ -1287,7 +1321,7 @@ def cmd_switch(on, hub=False):
         return f"FAIL {e}"
     state = switch_state(on, hub, e)
     if state == "done":
-        return "OK " + (WEB_HUB_NOW if hub else mode_text())
+        return "OK " + (web_hub_text() if hub else mode_text())
     if state == "gone":
         return "FAIL " + GONE
     fact = {"stayed": "gamepad mode did not switch off, so Web Hub does not find the keyboard" if hub else
@@ -1311,20 +1345,39 @@ def cmd_onoff(v):
 
 # After the mode went off for Web Hub (terminal and panel): the next step first. That the layout profiles do not type
 # with the mode off was not tried on the keyboard, so nothing is claimed about them.
-WEB_HUB = ("open Corsair's Web Hub page in a Chromium-based browser{off}. When you are done, close it and {back}. Until then "
-           "type on one of your other profiles (Fn+Q to Fn+T); the ones with a gamepad layout are not meant to type.")
-WEB_HUB_NOW = "Now " + WEB_HUB.format(off="; gamepad mode is off for it", back="run: gamepad.py setup")
+WEB_HUB_PAGE = "https://www.corsair.com/web-hub"
 
 
-def cmd_webhub():
+def web_hub_text(off="; gamepad mode is off for it", back="run: gamepad.py setup"):
+    """What to do once gamepad mode is off for Web Hub; it names the profiles that type meanwhile (one session, only
+    reads; without a clean answer it says only which kind of profile types)."""
+    try:
+        with Session() as k:
+            k.use_cache()
+            plist = profile_ctx(k, 1)["plist"]
+            states = typing_states(k, plist, keymap_size(k, plist))
+    except (Refused, RuntimeError, OSError):
+        states = []
+    ps = [p for p, s in enumerate(states, 1) if s == "types"]
+    if ps and len(ps) == len(states):
+        types = "every profile types"
+    elif ps:
+        types = f"type on {listed(ps, False).replace('profiles', 'profile').replace(' and ', ' or ')} ({', '.join(map(fn_key, ps))})"
+    else:
+        types = "type on a profile without a gamepad layout"
+    return (f"Now open Corsair's Web Hub page ({WEB_HUB_PAGE}) in Chrome, Edge or Brave{off}. When you are done, close it "
+            f"and {back}. Until then {types}.")
+
+
+def cmd_webhub(**words):
     """Gamepad mode off, the state in which Corsair's Web Hub lists the keyboard; the way back is setup. Nothing is
     sent when property 0x011a reads 0 already; any other value is switched to 0 and read back (2 and 10 keep the normal
-    USB id, so the id does not tell)."""
+    USB id, so the id does not tell). words: web_hub_text's."""
     if usb_pid() is None:
         return "FAIL " + NOT_FOUND
     if read_pad_value() != 0 and not (set_mode(0) and read_pad_value(5) == 0):
         return f"FAIL gamepad mode does not read as off after the switch ({mode_text()})"      # switch_state tells more
-    return "OK " + WEB_HUB_NOW
+    return "OK " + web_hub_text(**words)
 
 
 def notify(msg):
@@ -2040,7 +2093,8 @@ def apply_one(k, ctx, layout, path, store, marker, gate, bdir=None, bfiles=None,
     gamepad mode's flag (PAD_ON) would let it type. Write order: remap files, the new map (a fresh id), the profile
     pointer, the key-mapping file, the actuation file, the profile's new cookie, then deletes; each
     verified before the next. bdir/bfiles: the backup restore uses (default: backup_for). hold: {key:
-    distance} the user set since, which stay (held_keys; an interrupted run's are in its marker); given (the one action),
+    distance} the user set since on keys this layout does not make analog, put back when the interrupted run cut the
+    actuation file short (held_keys; that run's are in its marker); given (the one action),
     also the keys only the replaced layout made analog get their original distance back (released_distances).
     -> (text, files that did not verify); the marker is cleared only when every file verified."""
     p, kfid = ctx["profile"], ctx["keymap_fid"]
@@ -2081,7 +2135,7 @@ def apply_one(k, ctx, layout, path, store, marker, gate, bdir=None, bfiles=None,
     # pool files of a typing map this layout replaces: kept entries still name theirs
     stale += pool_unreferenced(mine, {amap_fid, *remaps, *(f for _k, a in keep for _f, f, _o, _d in a)}, others)
     release, hold = hold is not None, {**marker_hold(marker), **(hold or {})}
-    akeys = [key for key in analog_keys(layout) if key not in hold]
+    akeys = analog_keys(layout)
     act_fid = bp.field(ctx["prof"], bp.ACTUATION_OFS)
     act_dev = k.read_file(act_fid) if act_fid in bp.PROFILE_REGION else None
     act_old = base(act_fid, act_dev, bfiles if marker is not None else None)
@@ -2190,10 +2244,11 @@ def is_back(k, ctx, files):
     return all(read_or_refuse(k, f, f"profile {ctx['profile']}") == d for f, d in want.items() if f not in lit)
 
 
-def restore_one(k, ctx, man, files, dirpath, store, gate):
+def restore_one(k, ctx, man, files, dirpath, store, gate, kept=None):
     """Write one profile's backup back, only what this tool changes: never a lighting file (lighting_files), and of the
     profile file only its fields (profile_back). Write order: the backup's files of this tool (if any), the user's
-    map and actuation file where they differ, the key-mapping file, the profile file, then deletes.
+    map and actuation file where they differ, the key-mapping file, the profile file, then deletes. kept: those of files
+    that are not as in the backup, for the marker.
     -> (text, files that did not verify, files not deleted); the marker is cleared only when both are empty."""
     pfid, kfid = man["profile_fid"], man["keymap_fid"]
     if ctx["fid"] != pfid or ctx["keymap_fid"] != kfid or pfid not in files or kfid not in files:
@@ -2232,7 +2287,7 @@ def restore_one(k, ctx, man, files, dirpath, store, gate):
     gate()
     bad = []
     try:
-        with HostMode(k, store, lambda: write_marker(store, ctx, "restore", dirpath, run=gate.run), gate.run):
+        with HostMode(k, store, lambda: write_marker(store, ctx, "restore", dirpath, run=gate.run, kept=kept), gate.run):
             for f in sorted(keep):
                 if not bad:                       # nothing after a file that did not verify points at it
                     write_verified(k, f, files[f], bad)
@@ -2317,9 +2372,9 @@ def cannot_code(k, ctx):
 
 
 def setup_verdict(pad_on, kinds, interrupted=False, kept=(), dest=None, on=None, since=(), press=None,
-                  value=PAD_ON, run=None, game=()):
+                  value=PAD_ON, run=None, game=(), left_on=()):
     """Is the keyboard as one setup leaves it? kinds: profile_kind of profiles 1..n; interrupted: a marker
-    or hostmode-left.json exists, or game_unfinished; kept: per profile None, "damaged" (a file cut short and no backup from
+    or hostmode-left.json exists; kept: per profile None, "damaged" (a file cut short and no backup from
     before: nothing repairs it), "found" (holds this tool's changes, no backup from before), "silent" (every key off and
     no assignment: a press switches them on), "since" (changed outside
     this tool since, so that putting it back would undo that: it stays as it is) or "cannot:<code>" (the one action
@@ -2329,9 +2384,10 @@ def setup_verdict(pad_on, kinds, interrupted=False, kept=(), dest=None, on=None,
     press: what a press would meet (press_facts; None: not known): a state it refuses is never "set up" nor a reason to
     press, and one in which it would write is never "set up"; value: property 0x011a (pad_value) while the mode is on:
     only with PAD_ON do the profiles without a layout type, which are not written (kind "plain" is as it should be);
-    run: the one-action command that began to write and did not finish (read_run): an unfinished reset is finished by
-    reset, not by the button that sets up; its record alone counts only while the mode is off, as reset leaves it;
-    game: Game Mode's own settings that are on (game_on), which a press switches off.
+    run: the one-action command that began to change the keyboard and did not finish (read_run): an unfinished reset is
+    finished by reset, not by the button that sets up, whatever it had done by then; an unfinished setup shows in what is
+    missing; game: Game Mode's own settings that are on (game_on), which a press switches off; left_on: those a setup could
+    not switch off and that cannot be read since (game_left).
     -> (state: "set up" | "not set up" | "needs the button again", {profile: layout name} or None, one plain
     reason or "", one plain note or ""). The reason is what one press of the button changes; the note names
     what neither action changes (profiles left as they are for good)."""
@@ -2357,7 +2413,7 @@ def setup_verdict(pad_on, kinds, interrupted=False, kept=(), dest=None, on=None,
     press = press or {}
     blind, refused, redo = press.get("unread") or [], press.get("refused") or {}, press.get("redo") or []
     unread = [p for p, w in live if w == "unknown"]
-    if not interrupted and not unread and not blind and not refused and not silent and (not (pads or typ) or
+    if not interrupted and run != "reset" and not unread and not blind and not refused and not silent and (not (pads or typ) or
                                            (not pad_on and not shape and len(found + stays) == len(pads + typ))):
         # nothing set up, or only what an earlier run left and nothing can put back further (after reset)
         if found:
@@ -2382,7 +2438,7 @@ def setup_verdict(pad_on, kinds, interrupted=False, kept=(), dest=None, on=None,
     # first what a press is refused for, or does nothing about: also while a change is interrupted
     if blind:
         return again, dest, f"{listed(blind, False)} could not be read", note
-    if run == "reset" and (interrupted or not pad_on):
+    if run == "reset":
         return again, dest or None, RESET_CUT, note
     if not dest and not unread:                  # the proposal found no profile
         return again, None, no_free(len(kinds), pads), note
@@ -2417,6 +2473,9 @@ def setup_verdict(pad_on, kinds, interrupted=False, kept=(), dest=None, on=None,
     if game:
         return again, dest, (f"the {GAME_MODE} has its {own_settings(game)} on, which makes the gamepad profiles "
                              f"respond badly"), note
+    if left_on:
+        return again, dest, (f"the {own_settings(left_on)} of the {GAME_MODE} could not be switched off, so the gamepad "
+                             f"profiles may respond badly while it is on"), note
     return "set up", dest, "", note
 
 
@@ -2458,7 +2517,7 @@ def refusal_text(code):
     why, _, word = code.partition(":")
     if why == "cannot":
         return CANNOT.get(word, CANNOT["missing"])
-    return LEFT.get(why, LEFT["unsafe"])
+    return left_why(why)
 
 
 def stays_clause(ps, what):
@@ -2552,16 +2611,35 @@ def setup_facts(k, plist, store):
 # Plain reasons for a profile the one action leaves as it is (no file ids, paths or commands but the
 # caller's words). setup_run and reset_run record a code (why_refused); left_sentence says it.
 LEFT = {
-    "foreign": "it has gamepad buttons that this tool did not make",
-    "unread": "its settings could not be read; unplug and replug the keyboard, then {again}",
-    "nocopy": "this tool changed it earlier and kept no copy of it from before, so it stays as it is now",
-    "blocked": "an earlier change to it was interrupted and no copy of it from before is left, so it cannot be "
+    "foreign": "{it} {has} gamepad buttons that this tool did not make",
+    "unread": "{its} settings could not be read; {again}, and if that does not help, unplug and replug the keyboard first",
+    "nocopy": "this tool changed {them} earlier and kept no copy of {them} from before, so {it} {stays} as {it} {is} now",
+    "blocked": "an earlier change to {them} was interrupted and no copy of {them} from before is left, so {it} cannot be "
                "put back",
-    "damaged": "an earlier change to it was interrupted and cut part of its settings short, and no copy of it "
-               "from before is left, so it could not be repaired",
-    "since": "it was changed outside this tool after this tool changed it, and putting it back would undo that change",
-    "unsafe": "this tool cannot change it safely",
+    "damaged": "an earlier change to {them} was interrupted and cut part of {its} settings short, and no copy of {them} "
+               "from before is left, so {it} could not be repaired",
+    "since": "{it} {was} changed outside this tool after this tool changed {them}, and putting {them} back would undo that "
+             "change",
+    "unsafe": "this tool cannot change {them} safely",
 }
+ONE = {"it": "it", "its": "its", "them": "it", "has": "has", "is": "is", "was": "was", "stays": "stays"}
+MANY = {"it": "they", "its": "their", "them": "them", "has": "have", "is": "are", "was": "were", "stays": "stay"}
+
+
+def left_why(code, again="", n=1):
+    """The clause of LEFT for a code of why_refused, about n profiles."""
+    return LEFT.get(code.partition(":")[0], LEFT["unsafe"]).format(again=again, **(ONE if n == 1 else MANY))
+
+
+def by_trouble(pairs):
+    """[(profile, code of why_refused)] -> [([profiles], code)] in order: one sentence for all with the same trouble; the
+    codes that say more about one profile (damaged, cannot) stay apart."""
+    out = {}
+    for p, code in pairs:
+        out.setdefault((code, p if ":" in code else None), []).append(p)
+    return [(ps, code) for (code, _p), ps in out.items()]
+
+
 WORD_NOW = {"plain": "types, also in gamepad mode", "typing": "types, also in gamepad mode",
             "gamepad": "is a gamepad profile", "unknown": "cannot be read"}
 
@@ -2583,13 +2661,14 @@ def why_refused(e):
     return "unsafe"
 
 
-def left_sentence(p, code, again, back_name=None):
-    """'Profile P was left as it is: <why>.' (+ what a damaged one does now; back_name: the way back's name,
-    which leaves it so too)."""
+def left_sentence(ps, code, again, back_name=None):
+    """'Profile P was left as it is: <why>.' for the profiles of one trouble (by_trouble) (+ what a damaged one does now;
+    back_name: the way back's name, which leaves it so too)."""
     why, _, word = code.partition(":")
     if why == "cannot":
-        return f"Profile {p} was left as it is: {CANNOT.get(word, CANNOT['missing'])}, {CANNOT_SO.get(word, CANNOT_SO['missing'])}."
-    text = f"Profile {p} was left as it is: {LEFT.get(why, LEFT['unsafe']).format(again=again)}."
+        return f"{listed(ps)} was left as it is: {CANNOT.get(word, CANNOT['missing'])}, {CANNOT_SO.get(word, CANNOT_SO['missing'])}."
+    text = (f"{listed(ps)} {'was left as it is' if len(ps) == 1 else 'were left as they are'}: "
+            f"{left_why(code, again, len(ps))}.")
     if why == "damaged":
         text += f" As far as this tool can tell, it now {WORD_NOW.get(word, WORD_NOW['unknown'])}"
         text += f"; {back_name} leaves it so." if back_name else "."
@@ -2618,11 +2697,11 @@ class ChangedSince(Refused):
                          f"would undo that change; nothing written")
 
 
-def put_back(k, ctx, marker, store, gate, o, size, reset=False):
+def put_back(k, ctx, marker, store, gate, o, size, reset=False, aside=None):
     """restore_one from the original backup, keeping every change made outside this tool since (since_files; o["since"]
     gets the profile when there was one; ChangedSince when it cannot be kept); o["restored"] gets the profile. Without
     one, for reset: from the copy as found (found_backup; recorded in o["found"]; nothing written when the profile is
-    already so). A profile that carries a layout of this tool or has every key off (is_silent), and has no copy that
+    already so). aside: as in since_files, for a profile that gets a layout next. A profile that carries a layout of this tool or has every key off (is_silent), and has no copy that
     types: make_plain (o["plain"]); for reset also one with the typing setup of an earlier version and no copy at all
     (o["untyped"]), or whose copy as found a reset made (it had begun to do that). Damaged when the profile is not whole and has no original; Refused (nothing
     written) when there is no copy at all of another one. -> text."""
@@ -2643,27 +2722,30 @@ def put_back(k, ctx, marker, store, gate, o, size, reset=False):
         return make_plain(k, ctx, marker, store, gate, o)
     if d is None:
         raise Refused(f"profile {p} holds files of this tool but {store} {NO_BACKUP_BEFORE}; nothing written")
-    since = False
+    kept = {}
     if found:
         o["found"].append((p, found_date(d)))
         if is_back(k, ctx, files):
             return f"profile {p} is as its copy as found {d}: nothing written"
-    elif marker is None:                          # (an interrupted run's profile is half-written: its backup as it is)
-        merged = since_files(k, ctx, files)
+    elif marker is not None:                      # half-written: its backup, with what the interrupted run was keeping
+        kept = marker_kept(marker) if d == marker.get("backup") else {}
+        files = {**files, **kept}
+    else:
+        merged = since_files(k, ctx, files, aside)
         if merged is None and silent:
             return make_plain(k, ctx, marker, store, gate, o)
         if merged is None:
             raise ChangedSince(p)
-        since, files = merged != files, merged
-    text, bad, left = restore_one(k, ctx, man, files, d, store, gate)
+        kept, files = {f: b for f, b in merged.items() if files.get(f) != b}, merged
+    text, bad, left = restore_one(k, ctx, man, files, d, store, gate, kept)
     if bad or left:
         raise _Stop(f"restore of profile {p} from {d}: readback mismatch {bad}, not deleted {left}")
-    if since:
+    if kept:
         o["since"].append(p)
     if not found:
         o["restored"].append(p)
     return (text + fallback_note(marker, d) + (" (its copy as found)" if found else "")
-            + ("; kept the changes made outside this tool since" if since else ""))
+            + ("; kept the changes made outside this tool since" if kept else ""))
 
 
 def make_plain(k, ctx, marker, store, gate, o):
@@ -2680,6 +2762,8 @@ def make_plain(k, ctx, marker, store, gate, o):
         raise Refused(f"profile {p} has no key-mapping file")
     silent = marker is None and is_silent(k.read_file, ctx["prof"])
     bdir, files = backup_for(store, ctx, marker, k) if marker is not None else take_found(k, ctx, store, "reset")[::2]
+    if marker is not None and bdir == marker.get("backup"):
+        files = {**files, **marker_kept(marker)}  # its key-mapping and actuation file as that run was writing them
     km_dev = read_or_refuse(k, kfid, f"profile {p}")
     km_old = base(kfid, km_dev, files if marker is not None else None)
     if km_old is None:
@@ -2725,6 +2809,7 @@ def make_plain(k, ctx, marker, store, gate, o):
     else:
         check_actuation_write(act_old, act_new, back)
     light = bool(near - set(back))
+    kept = {kfid: km, **({} if act_new is None and act_dev is None else {act_fid: act_dev if act_new is None else act_new})}
     stale = sorted(f for f in mine | existing if f != amap_fid and f not in others)
     p1 = bp.profile_file(ctx["prof"], amap_fid)
     p2 = bp.profile_file(ctx["prof"], amap_fid, time.time())
@@ -2736,7 +2821,7 @@ def make_plain(k, ctx, marker, store, gate, o):
         k.allow_write(act_fid)
     bad = []
     try:
-        with HostMode(k, store, lambda: write_marker(store, ctx, "reset", bdir, run=gate.run), gate.run):
+        with HostMode(k, store, lambda: write_marker(store, ctx, "reset", bdir, run=gate.run, kept=kept), gate.run):
             if amap_fid != ctx["amap_fid"]:
                 if amap_fid:
                     write_verified(k, amap_fid, amap, bad, fresh=True)
@@ -2816,11 +2901,11 @@ def same_actions(a, b):
     return len(a) == len(b) == len(dict(a)) and dict(a) == dict(b)
 
 
-def pad_is_so(k, ctx, layout, store):
+def pad_is_so(k, ctx, layout):
     """True when the profile carries what apply_one would write for this layout, so that nothing is to be written: the
     map holds the layout's keys (each on a file of bp.OWN with the right bytes) and the user's entries, nothing else of
-    this tool; bit 0 is clear for the layout keys and every key without an assignment (loose_keys); every analog key is at this tool's distance or at one the user set
-    since (held_keys). Only reads."""
+    this tool; bit 0 is clear for the layout keys and every key without an assignment (loose_keys); every
+    analog key is at this tool's distance (ANALOG_DISTANCE), whatever other software set since. Only reads."""
     fid = ctx["amap_fid"]
     if fid not in bp.OWN or not ctx["keymap_fid"]:
         return False
@@ -2849,8 +2934,7 @@ def pad_is_so(k, ctx, layout, store):
             return False
     except ValueError:
         return False
-    held = held_keys(k, ctx, original_files(store, ctx))
-    akeys = [key for key in analog_keys(layout) if key not in held]
+    akeys = analog_keys(layout)
     act_fid = bp.field(ctx["prof"], bp.ACTUATION_OFS)
     act = k.read_file(act_fid) if akeys and act_fid in bp.PROFILE_REGION else None
     others = set()                               # files other profiles name directly (an actuation file is one)
@@ -2868,12 +2952,12 @@ def original_files(store, ctx):
     return next_clean_backup(store, ctx)[1]
 
 
-def held_keys(k, ctx, files):
-    """{key: distance} of a profile that carries a layout of this tool, for the primary distances the user changed since:
-    they stay, also when a layout makes them analog. files: the profile's original (original_files; None: unknown).
-    A key the present layout makes analog: it is not at this tool's distance, though this tool set it (another one is
-    still there, or it is not at its original one either; original unknown: not at the keyboard's default); all of them
-    back at the original (the default) is a lost setting, not a chosen one. Another key: it differs from the original. Only reads."""
+def held_keys(k, ctx, files, layout):
+    """{key: distance} of a profile that carries a layout of this tool, for the primary distances the user changed since
+    on keys that `layout` (the one it has or gets) does not make analog: they stay. Never an analog key of layout: setup
+    always sets those to ANALOG_DISTANCE. files: the profile's original (original_files; None: unknown, then only a key
+    the present layout makes analog is judged, by the keyboard's default). Changed: not the original's distance, nor, on
+    a key the present layout makes analog, this tool's. Only reads."""
     fid = bp.field(ctx["prof"], bp.ACTUATION_OFS)
     if ctx["amap_fid"] not in bp.OWN or fid not in bp.PROFILE_REGION:
         return {}
@@ -2883,35 +2967,21 @@ def held_keys(k, ctx, files):
         entries = bp.parse_assignment_map(k.read_file(ctx["amap_fid"]))
     except (TypeError, ValueError):
         return {}
+    ours = {key for key, acts in entries for a in acts
+            if a[0] == 0 and a[1] in bp.OWN and is_analog(k.read_file(a[1]))}
     try:
         orig = (files or {}).get(fid)
         before = {key: orig[i] for key, i in bp.actuation_entries(orig).items()}
     except (TypeError, ValueError):
-        before = None
-    analog = {key for key, acts in entries for a in acts
-              if key in pos and a[0] == 0 and a[1] in bp.OWN and is_analog(k.read_file(a[1]))}
-    ours = any(act[pos[key]] == ANALOG_DISTANCE for key in analog)
-    held = {key: act[pos[key]] for key in analog if act[pos[key]] != ANALOG_DISTANCE
-            and (ours or act[pos[key]] != (ACT_DEFAULT["primary"][1] if before is None else before.get(key)))}
-    if before is not None:
-        held.update({key: act[i] for key, i in pos.items()
-                     if key not in analog and key in before and act[i] != before[key]})
-    return held
+        before = {key: ACT_DEFAULT["primary"][1] for key in ours}
+    return {key: act[i] for key, i in pos.items() if key in before and key not in analog_keys(layout)
+            and act[i] != before[key] and not (key in ours and act[i] == ANALOG_DISTANCE)}
 
 
 def unsaved(k, ctx, layout, copy):
-    """What the user has now on a profile without a copy from before, that writing the layout would replace and its copy
-    as found does not hold (it is made once and may be older) -> ({analog key of the layout: distance, neither this
-    tool's nor the default}, True when a layout key has another assignment of the user's than in the copy). Only reads."""
-    fid, dist, keys = bp.field(ctx["prof"], bp.ACTUATION_OFS), {}, {key for key, _t in layout}
-    try:
-        act = k.read_file(fid) if fid in bp.PROFILE_REGION else None
-        for key, i in bp.actuation_entries(act).items():
-            if key in analog_keys(layout) and act[i] not in (ANALOG_DISTANCE, ACT_DEFAULT["primary"][1]):
-                dist[key] = act[i]
-        dist = {key: d for key, d in dist.items() if d != copy[fid][bp.actuation_entries(copy[fid])[key]]}
-    except (KeyError, TypeError, ValueError):
-        pass                                     # (the copy does not have it: kept as it is)
+    """On a profile without a copy from before: True when a layout key has another assignment of the user's now than in
+    its copy as found (it is made once and may be older), which writing the layout would replace. Only reads."""
+    keys = {key for key, _t in layout}
 
     def theirs(files, amf):
         entries = bp.parse_assignment_map(files(amf)) if amf else []
@@ -2920,14 +2990,8 @@ def unsaved(k, ctx, layout, copy):
     try:
         now, then = theirs(k.read_file, ctx["amap_fid"]), theirs(copy.get, bp.field(copy[ctx["fid"]], bp.AMAP_OFS))
     except (KeyError, TypeError, ValueError):
-        return dist, True
-    return dist, any(acts != then.get(key) for key, acts in now.items())
-
-
-def changed_since(k, ctx, files):
-    """True when a profile that carries a layout of this tool holds a change made outside it since (files: its original),
-    or one that cannot be told apart. Refused when a read gives no clean answer."""
-    return since_files(k, ctx, files) != files or bool(held_keys(k, ctx, files))
+        return True
+    return any(acts != then.get(key) for key, acts in now.items())
 
 
 def in_place(k, ctx, layout, files):
@@ -3128,6 +3192,7 @@ class PadOffGate(WriteGate):
         first = not self.done
         if first and self.pad:
             self.check()
+            self.begin()
             self.pad = False
             self.k.pad_off()
         note = super().__call__()
@@ -3160,10 +3225,10 @@ def pad_preflight(k, profile, store, markers, size, layout=None):
         raise Refused(f"profile {profile}: its assignments cannot be read; nothing written")
     if found_now(k, ctx, store, size):
         copy = found_backup(store, ctx)[1]       # (None: the press makes it from the profile as it is)
-        if copy is not None and layout is not None and unsaved(k, ctx, layout, copy)[1]:
+        if copy is not None and layout is not None and unsaved(k, ctx, layout, copy):
             raise ChangedSince(profile)
         return
-    if kind == "gamepad" and layout is not None and pad_is_so(k, ctx, layout, store):
+    if kind == "gamepad" and layout is not None and pad_is_so(k, ctx, layout):
         return
     mine = {f for f in chain(k, ctx["prof"], who) if tool_id(f)}
     if kind in ("gamepad", "typing") or mine:
@@ -3199,7 +3264,7 @@ def press_facts(k, plist, store, dest, markers=None):
                 else:
                     out["refused"][p] = code
                 continue
-            if ctx["fid"] not in markers and kind == "gamepad" and not pad_is_so(k, ctx, layout, store):
+            if ctx["fid"] not in markers and kind == "gamepad" and not pad_is_so(k, ctx, layout):
                 out["redo"].append(p)
         elif kind == "typing" and ctx["fid"] not in markers and raw and typing_lost(k, ctx, raw[0], store, size):
             out["redo"].append(p)
@@ -3246,6 +3311,43 @@ def clear_dest(store):
         pass
 
 
+def read_before(store):
+    """{layout name: profile} that BEFORE_FILE records (write_before); {} without a usable record."""
+    try:
+        with open(os.path.join(store, BEFORE_FILE), encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    ok = isinstance(d, dict) and set(d) <= set(LAYOUT_NAMES) and all(type(p) is int for p in d.values()) \
+        and len(set(d.values())) == len(d)
+    return d if ok else {}
+
+
+def write_before(k, plist, store, markers):
+    """reset, before it writes a profile: record which profile has which layout (layout_names; two that fit: not
+    recorded). What an earlier reset recorded and no setup has removed since stays, unless the layout or the profile has
+    another place now: a reset that was cut off has taken some layouts off already."""
+    known, now = {n: versions(n) for n in LAYOUT_NAMES}, {}
+    for p in range(1, len(plist) + 1):
+        try:
+            ctx = profile_ctx(k, p)
+        except Refused:
+            continue
+        names = layout_names(k, ctx, markers.get(ctx["fid"]), known)
+        if len(names) == 1:
+            now.setdefault(names[0], p)
+    old = {n: p for n, p in read_before(store).items() if n not in now and p not in now.values()}
+    if now:
+        write_json(os.path.join(store, BEFORE_FILE), {**old, **now})
+
+
+def clear_before(store):
+    try:
+        os.remove(os.path.join(store, BEFORE_FILE))
+    except FileNotFoundError:
+        pass
+
+
 def layouts_on(k, plist):
     """{profile: shipped layout name} for each profile that carries one exactly (layout_on). Only reads."""
     wanted = {n: layout_targets(n) for n in LAYOUT_NAMES}
@@ -3269,7 +3371,8 @@ def setup_run(choice=None, store=None, progress=None):
     when on, is switched off right before the first write (PadOffGate) and on again only at the end, when the
     keyboard reads as set up with the layouts where they go (setup_verdict); a run that stops or is refused part-way
     leaves it off, so every profile types; a run that wrote nothing leaves it as it was. A keyboard that reads as set up
-    then gets Game Mode's own settings switched off (game_off; a failure there is only named). Order: the other profiles
+    then gets Game Mode's own settings switched off (game_off; a failure there is named, and the run stays recorded as
+    unfinished: write_run). Order: the other profiles
     first (a gamepad of this tool that is not a destination, or a profile an interrupted run left, goes back to its
     original; this frees layout ids before the destinations take theirs), then Standard, then Racing
     (back to the original when it types or holds another layout of this tool, then apply). A profile already as
@@ -3333,7 +3436,7 @@ def setup_run(choice=None, store=None, progress=None):
                 work, quiet = plan_work(k, others, pads, o["dest"], raw[0], store, markers, size) if go else ({}, set())
                 # the user's choice holds until reset, also for a run cut short, and also when nothing is to be
                 # written (M2 of an earlier review); a record that could not be used goes (L1)
-                note = (lambda: write_dest(store, choice)) if choice is not None else \
+                note = (lambda: (write_dest(store, choice), clear_before(store))) if choice is not None else \
                     (lambda: clear_dest(store)) if where_to.get("stale") else None
                 if go and note:
                     if gate.done or not work:    # written already (an interrupted run's host mode), or nothing to write
@@ -3391,13 +3494,15 @@ def setup_run(choice=None, store=None, progress=None):
                     o["complete"] = v[0] == "set up" and sorted(o["pads"]) == sorted(o["dest"]) \
                         and not o["stopped"]
                     if o["complete"]:            # (no reconnect needed: a run with nothing else to write has its own gate)
-                        o["game"] = game_off(k, store, gate if gate.done else WriteGate(k, store, plist))
+                        o["game"] = game_off(k, store, gate if gate.done else WriteGate(k, store, plist, "setup"))
                         o["details"] += o["game"]["details"]
                 except (Refused, RuntimeError, OSError) as e:
                     o["details"].append(f"the keyboard could not be read after the run: {e}")
     except BaseException:
         if conn.off and not conn.wrote:          # nothing written: gamepad mode back as it was
             mode_switch(1, store)
+        if gate is not None and gate.undo and not conn.wrote and (usb_pid() == PID_PAD) == was_pad:
+            gate.undo()                          # nothing was changed: no record of this run
         raise
     finally:
         steps.close()
@@ -3410,14 +3515,23 @@ def setup_run(choice=None, store=None, progress=None):
     if o["complete"]:
         if usb_pid() != PID_PAD or not is_on:
             steps("Switching gamepad mode on")
+            gate.begin()
             o["mode"] = "on" if mode_switch(1, store) else "not on"
     elif conn.off and not conn.wrote:            # nothing written: gamepad mode back as it was
         steps("Switching gamepad mode back on")
         o["mode"] = "back on" if mode_switch(1, store) else "not back on"
     elif conn.off:
         o["mode"] = "left off"
-    if o["complete"] or (gate is not None and gate.done and not o["stopped"] and not read_markers(store)):
-        clear_run(store)
+    if o["complete"]:
+        clear_before(store)
+    if o["complete"] and o["mode"] != "not on":
+        left_on = (o["game"] or {}).get("open")
+        if left_on:
+            write_run(store, "setup", left_on)   # so that status asks for setup again (game_left)
+        else:
+            clear_run(store)
+    elif gate.undo and not conn.wrote and not o["stopped"] and usb_pid() == PID_PAD and was_pad:
+        gate.undo()                              # nothing was changed: no record of this run
     steps.close()
     o["steps"] = steps.log
     o["mode_now"] = mode_word()
@@ -3456,8 +3570,8 @@ def plan_work(k, others, pads, dest, phys, store, markers, size):
         ctx = profile_ctx(k, p)
         kind = profile_kind(profile_word(k, ctx["prof"]), ctx["amap_fid"])
         name = dest[p]
-        if markers.get(ctx["fid"]) is None and kind == "gamepad" and pad_is_so(k, ctx, load_layout(layout_file(name)),
-                                                                                        store):
+        if markers.get(ctx["fid"]) is None and kind == "gamepad" and pad_is_so(
+                k, ctx, load_layout(layout_file(name))):
             continue
         work[p] = f"Profile {p}: writing {TITLE[name]}"
     return work, quiet
@@ -3534,7 +3648,7 @@ def setup_typing(k, p, phys, store, markers, gate, o, size):
 
 def setup_pad(k, p, layout, path, store, markers, gate, o, size):
     """Profile N: already so -> nothing; one that carries a layout of this tool and changes the user made since gets the
-    layout in place, with them and its original backup kept (in_place); else back to its original when it types, holds
+    layout in place, with them (but for the distances of its analog keys) and its original backup kept (in_place); else back to its original when it types, holds
     another layout of this tool, has every key off or an interrupted run other than apply left it; then apply_one with the original backup
     (typing_backup makes it when none from before exists). A profile this tool changed earlier with no backup
     from before gets the layout over how it is now (found_now, found_base). Refused -> o["failed"]."""
@@ -3547,25 +3661,27 @@ def setup_pad(k, p, layout, path, store, markers, gate, o, size):
             marker = settle(k, ctx, marker, store, markers, o, size)
         if marker is None and kind == "unknown":
             raise Refused(f"profile {p}: its assignments cannot be read; nothing written")
-        if marker is None and kind == "gamepad" and pad_is_so(k, ctx, layout, store):
+        if marker is None and kind == "gamepad" and pad_is_so(k, ctx, layout):
             o["pads"].append(p)
             o["details"].append(f"profile {p} already carries layout {os.path.basename(path)}")
             return
-        found, over, hold = False, None, marker_hold(marker)
+        found, over, kept, akeys = False, None, False, analog_keys(layout)
+        hold = {key: d for key, d in marker_hold(marker).items() if key not in akeys}    # (an earlier version held those)
         if marker is None:
             silent = kind == "plain" and is_silent(k.read_file, ctx["prof"])
             found = found_now(k, ctx, store, size)
             if kind == "gamepad":
                 orig = original_files(store, ctx)
-                hold = held_keys(k, ctx, orig)
-                if orig is not None and in_place(k, ctx, layout, orig) and changed_since(k, ctx, orig):
+                hold = held_keys(k, ctx, orig, layout)
+                if orig is not None and in_place(k, ctx, layout, orig) and since_files(k, ctx, orig) != orig:
                     over = next_clean_backup(store, ctx)
+                    kept = since_files(k, ctx, orig, akeys) != orig
             mine = {f for f in chain(k, ctx["prof"], f"profile {p}") if tool_id(f)}
             back = not found and over is None and (kind in ("gamepad", "typing") or bool(mine) or silent)
         else:                                     # an interrupted apply is finished by apply_one itself
             back = marker.get("command") != "apply"
         if back:
-            o["details"].append(put_back(k, ctx, marker, store, gate, o, size))
+            o["details"].append(put_back(k, ctx, marker, store, gate, o, size, aside=akeys))
             o["wrote"] = True
             o["plain"] = [(q, *rest[:2], q == p or rest[2]) for q, *rest in o["plain"]]      # it gets a layout now
             if p in o["untyped"]:
@@ -3578,7 +3694,6 @@ def setup_pad(k, p, layout, path, store, markers, gate, o, size):
         if found:
             light = light_touch(k, ctx)
             bdir, made, copy = take_found(k, ctx, store)
-            hold = {**hold, **unsaved(k, ctx, layout, copy)[0]}
             if made:
                 if can_type(copy, ctx["fid"]):
                     o["found"].append((p, found_date(bdir)))
@@ -3602,7 +3717,7 @@ def setup_pad(k, p, layout, path, store, markers, gate, o, size):
         o["details"].append(f"profile {p} not changed: {e}")
         return
     o["wrote"] = True
-    if (over is not None or hold) and p not in o["since"]:
+    if (kept or hold) and p not in o["since"]:
         o["since"].append(p)
     if bad:
         raise _Stop(f"apply on profile {p}: readback mismatch in files {bad}")
@@ -3635,8 +3750,8 @@ def run_sentence(o, words):
     typing = list(o["typing"])
     out = []
     if o.get("unread"):
-        return (f"{listed(o['unread'])} could not be read, so nothing was changed; unplug and replug the keyboard, "
-                f"then {words['again']}.")
+        return (f"{listed(o['unread'])} could not be read, so nothing was changed; {words['again']}, and if that does "
+                f"not help, unplug and replug the keyboard first.")
     if o.get("nofree"):
         return (f"{o['nofree'][:1].upper()}{o['nofree'][1:]}, so nothing was changed; {words['choose']}. "
                 f"A profile you choose is saved first and comes back with {words['back_name']}.")
@@ -3651,14 +3766,12 @@ def run_sentence(o, words):
         out.append(f"The setup stopped half-way while changing profile {p}; {words['again']} to finish it, or "
                    f"{words['back']}.")
     elif o["failed"]:
-        for p, code in o["failed"]:
+        for ps, code in by_trouble(o["failed"]):
             why, _, word = code.partition(":")
-            if why == "cannot":
-                reason = CANNOT.get(word, CANNOT["missing"])
-            else:
-                reason = LEFT.get(why, LEFT["unsafe"]).format(again=words["again"])
+            reason = CANNOT.get(word, CANNOT["missing"]) if why == "cannot" else left_why(code, words["again"], len(ps))
             tail = "" if why == "unread" else f"; {words['other'] if why in ('damaged', 'cannot', 'since') else words['details']}"
-            out.append(f"Profile {p} could not get {TITLE.get(dest.get(p), 'its layout')}: {reason}{tail}.")
+            titles = " and ".join(TITLE.get(dest.get(p), "its layout") for p in ps)
+            out.append(f"{listed(ps)} could not get {titles}: {reason}{tail}.")
         done = {p: n for p, n in dest.items() if p in o["pads"]}
         if done:
             out.append(f"{where(done, 'is on')[:1].upper()}{where(done, 'is on')[1:]}.")
@@ -3690,15 +3803,15 @@ def run_sentence(o, words):
                          words["setup_again"][:1].lower() + words["setup_again"][1:])
     for p in sorted(o["far"]):
         out.append(f"On profile {p} ({fn_key(p)}) the analog keys may react only at the keyboard's normal distance, not at a "
-                   f"light touch: this tool could not change that setting there.")
+                   f"light touch: this tool could not change that setting there; {words['other']}.")
     if o.get("since"):
         out.append(since_sentence(sorted(o["since"])))
     for p, date in o["found"]:
         out.append(f"This tool had changed profile {p} earlier without keeping a copy of it from before, so putting "
                    f"the keyboard back returns it only to how it was on {date}.")
     out += [plain_sentence(*x) for x in o["plain"]] + untyped_sentence(o["untyped"])
-    for p, code in o["left"]:
-        out.append(left_sentence(p, code, words["again"], words["back_name"]))
+    for ps, code in by_trouble(o["left"]):
+        out.append(left_sentence(ps, code, words["again"], words["back_name"]))
     if not complete:
         out.append(mode_sentence(o))
         if not (o["stopped"] or o["failed"]):
@@ -3802,7 +3915,8 @@ def reset_run(store=None, progress=None):
     profile is checked for whether it types (typing_states), which the result says; files of this tool that no profile names are
     deleted; gamepad mode is switched off first (once no other program is found: WriteGate.check), so that every profile types while the profiles go back.
     Game Mode's own settings go back to what setup found (game_back; a failure there is only named).
-    An interrupted run no backup can put back is settled first (settle). progress(step, total, text) as in
+    An interrupted run no backup can put back is settled first (settle). Where the layouts were is recorded before the
+    first write of a profile (write_before): a later setup proposes the same places. progress(step, total, text) as in
     setup_run. -> dict ("steps": each step's seconds and packets)."""
     store = store or osplat.data_dir()
     o = {"restored": [], "found": [], "left": [], "details": [], "deleted": 0, "stopped": None, "mode": None,
@@ -3812,7 +3926,9 @@ def reset_run(store=None, progress=None):
     o["steps"] = steps.log
     if usb_pid() == PID_PAD:
         with Session() as k:                     # another program is looked for before the mode is touched
-            WriteGate(k, store, profile_ctx(k, 1)["plist"], "reset").check()
+            gate = WriteGate(k, store, profile_ctx(k, 1)["plist"], "reset")
+            gate.check()
+            gate.begin()
         steps.total = 4
         steps("Switching gamepad mode off (the keyboard reconnects)")
         o["mode"] = "off" if mode_switch(0, store) else "not off"
@@ -3835,6 +3951,11 @@ def reset_run(store=None, progress=None):
         p = None
         todo = [] if o["unread"] else [q for q in range(1, len(plist) + 1) if changed_by_tool(k, q, store, markers)]
         steps.total = len(steps.log) + len(todo) + 1
+        if any(find_backups(store, plist[q - 1]) if q in o["unread"] else changed_by_tool(k, q, store, markers)
+               for q in range(1, len(plist) + 1) if o["unread"]):
+            gate.begin()                         # it changes nothing, but what the user asked for is still to do
+        if todo:
+            write_before(k, plist, store, markers)
         try:
             for p in range(1, len(plist) + 1) if not o["unread"] else []:
                 try:
@@ -3849,6 +3970,8 @@ def reset_run(store=None, progress=None):
                 except Refused as e:
                     o["left"].append((p, why_refused(e)))
                     o["details"].append(f"profile {p} left as it is: {e}")
+                    if o["left"][-1][1] == "unread":
+                        gate.begin()
             p = None
             steps("Deleting files of this tool no profile uses")
             try:
@@ -3859,6 +3982,8 @@ def reset_run(store=None, progress=None):
             o["stopped"] = (p, str(e))
         except RuntimeError as e:
             if not gate.done:
+                if todo:
+                    gate.begin()
                 raise
             o["stopped"] = (p, str(e))
         if not o["stopped"] and not o["unread"]:
@@ -3873,8 +3998,8 @@ def reset_run(store=None, progress=None):
     if reset_ok(o):
         clear_dest(store)                         # the user's choice of destinations goes with the setup
     if o["game"] and o["game"]["failed"]:
-        write_run(store, "reset")                 # so that status and panel still offer reset (game_unfinished)
-    elif not o["stopped"] and not o["unread"] and not read_markers(store):
+        write_run(store, "reset")                 # so that status and panel still offer reset
+    elif not o["stopped"] and not o["unread"] and not read_markers(store) and "unread" not in dict(o["left"]).values():
         clear_run(store)
     return o
 
@@ -3959,12 +4084,12 @@ def reset_sentence(o, words=CLI_WORDS):
         if o["mode_now"] == "off":                # it did after all, only its answer was lost
             return f"Gamepad mode is off now, but no profile was put back yet; {words['again_back']}."
         if o["mode_now"] == "unknown":
-            return f"The keyboard is not found now. Plug it in, then {words['again_back']}."
+            return f"The keyboard is not found now, so no profile was put back. Plug it in, then {words['again_back']}."
         return ("Gamepad mode did not switch off, so no profile was put back: gamepad mode is still on and every "
                 f"profile is as it was; {words['again_back']}.")
     if o.get("unread"):
-        out.append(f"{listed(o['unread'])} could not be read, so no profile was put back; unplug and replug the "
-                   f"keyboard, then {words['again_back']}.")
+        out.append(f"{listed(o['unread'])} could not be read, so no profile was put back; {words['again_back']}, and if "
+                   f"that does not help, unplug and replug the keyboard first.")
     elif o["stopped"]:
         out.append(f"Putting the keyboard back stopped half-way; {words['again_back']} to finish it.")
     elif (o["left"] or found) and r:
@@ -3982,7 +4107,7 @@ def reset_sentence(o, words=CLI_WORDS):
     out += game_sentence(o.get("game"), f"The {{x}} of the {GAME_MODE} {{are}} back as before the setup.",
                          f"The {{x}} of the {GAME_MODE} could not be put back", f"; {words['again_back']}.",
                          words["again_back"])
-    left = [left_sentence(p, code, words["again_back"]) for p, code in o["left"]]
+    left = [left_sentence(ps, code, words["again_back"]) for ps, code in by_trouble(o["left"])]
     typing = [typing_sentence(o["states"])]
     return " ".join(out + typing + left if out else left + typing)         # what was not done never without its reason
 
@@ -4002,6 +4127,7 @@ def cmd_reset(store=None):
 LAYOUT_NAMES = ("standard", "racing")            # the two shipped layouts, in the order setup writes them
 TITLE = {"standard": "Standard", "racing": "Racing"}
 DEST_FILE = "destinations.json"                  # the user's own choice (setup --standard/--racing); reset deletes it
+BEFORE_FILE = "layouts-before-reset.json"        # where the layouts were (write_before): no choice, a proposal; setup deletes it
 # The keyboard's default actuation settings (Web Hub's default primary file 28005, and all values of profiles 3 and 4,
 # which were never customized): (flag, distance in 0.1 mm) of every entry of each file; rapid trigger off.
 ACT_DEFAULT = {"primary": (1, 20), "secondary": (0, 30), "primary reset": (1, 19), "secondary reset": (0, 29)}
@@ -4129,7 +4255,7 @@ def is_analog(remap):
     return t is not None and t[0] == bp.R_GAMEPAD and t[1] in ANALOG
 
 
-def since_files(k, ctx, files):
+def since_files(k, ctx, files, aside=None):
     """A profile this tool changed, as putting it back should leave it: its original (files: the backup from before
     this tool changed it) with every change made outside this tool since (M1 of an earlier review)
     -> {fid: bytes}, what put_back writes and original_custom judges; None when the two cannot be told apart safely
@@ -4140,9 +4266,12 @@ def since_files(k, ctx, files):
     key with this tool's flag-0 / Fn action, and, on a profile with a layout, bit 0 of every key without an assignment
     (setup switches those off: loose_keys; one the user switched off since reads the same and counts as the tool's, so
     that no key stays dead after reset); the primary actuation distance of a key with an analog layout action
-    that is at ANALOG_DISTANCE. A profile with every key off and no assignment (is_silent: other software took this
+    that is at ANALOG_DISTANCE: it gets the one distance every other key has now, when the user gave them that one since
+    (no other key had it in the original), else the original's. At another distance it stays; with aside (keys that a
+    layout makes or will make analog; () for those of the present one) it counts as this tool's at any: setup writes it
+    anyway, so it is no change to keep. A profile with every key off and no assignment (is_silent: other software took this
     tool's assignments away) counts as one with a layout on every key. Everything else as the keyboard has it now. None when: a file-id field of the profile
-    file differs (the files would no longer match), the key-mapping or primary actuation file changed form, or
+    file differs (the files would no longer match), the key-mapping file changed length, the primary actuation file cannot be read as one, or
     assignments must be kept and the original has no assignment map of the user's to hold them."""
     pfid, prof, who = ctx["fid"], ctx["prof"], f"profile {ctx['profile']}"
     bprof = files.get(pfid)
@@ -4207,17 +4336,21 @@ def since_files(k, ctx, files):
         a, ab = read_or_refuse(k, afid, who), files[afid]
         if a is None:
             return None
+        anyway = set() if aside is None else set(aside) or set(analog)       # at any distance
+        analog |= anyway
         if a != ab and analog:
             try:
                 pa, pb = bp.actuation_entries(a), bp.actuation_entries(ab)
             except ValueError:
                 return None
-            if pa != pb:
-                return None
-            m = bytearray(a)
-            for key in analog:
-                if key in pa and m[pa[key]] == ANALOG_DISTANCE:
-                    m[pa[key]] = ab[pb[key]]
+            m = bytearray(a)                     # Web Hub writes it with fewer keys than the keyboard's own default
+            now = {a[i] for key, i in pa.items() if key not in analog}
+            one = now.pop() if len(now) == 1 else None
+            if one in {ab[i] for key, i in pb.items() if key not in analog}:
+                one = None
+            for key in analog & set(pa):
+                if (one is not None or key in pb) and (key in anyway or m[pa[key]] == ANALOG_DISTANCE):
+                    m[pa[key]] = ab[pb[key]] if one is None else one
             a = bytes(m)
         out[afid] = a
     for name, fid in actuation_ids(mprof).items():   # never written by this tool: as they are now
@@ -4233,7 +4366,8 @@ def since_files(k, ctx, files):
 def original_custom(k, ctx, store, marker):
     """custom_of the profile's original: when this tool changed it (it names files of this tool, or an interrupted
     run's marker), the backup reset writes back (original_backup: the interrupted run's, else the newest complete
-    clean one) with the changes made outside this tool since (since_files; ["since"] when they cannot be told apart);
+    clean one) with the changes made outside this tool since (since_files, no distance of an analog key of its layout;
+    ["since"] when they cannot be told apart);
     else the keyboard's files. ["nocopy"] when this tool changed it and no backup from before exists or the only one
     is a copy as found; ["unread"] when a read gives no clean answer. A profile with every key off (is_silent) is judged
     by its backup too, when it has one."""
@@ -4248,7 +4382,7 @@ def original_custom(k, ctx, store, marker):
                 return ["nocopy"]
             files = read_backup(d, ctx["profile"])[1]
             if marker is None:
-                files = since_files(k, ctx, files)
+                files = since_files(k, ctx, files, ())
                 if files is None:
                     return ["since"]
             return custom_of(files, ctx["fid"], layout_was(store, ctx))
@@ -4303,6 +4437,15 @@ def layout_kin(k, ctx, known):
         if fits:
             gone[name] = min(fits)
     return [n for n in LAYOUT_NAMES if n in gone and gone[n] == min(gone.values())]
+
+
+def layout_names(k, ctx, marker, known):
+    """The names of the layouts whose profile this is: the one an interrupted apply was writing (marker), else the one it
+    carries exactly, else layout_kin's (known as there). Only reads."""
+    if marker_layout(marker):
+        return [marker_layout(marker)]
+    name = layout_on(k, ctx, {n: v[0] for n, v in known.items()})
+    return [name] if name else layout_kin(k, ctx, known)
 
 
 def layout_key_taken(k, ctx, names):
@@ -4385,12 +4528,14 @@ def dest_problem(k, plist, chosen):
 def proposal(k, plist, store, markers=None):
     """Where the two layouts go, from reads only -> {"standard": N or None, "racing": M or None, "source": "choice"
     (the user's, destinations.json) | "proposal", "free": [profiles of 2..n without the user's own key settings],
-    "custom": {profile: [CUSTOM codes]} for every profile, "on": {profile: layout name it carries now}}.
+    "custom": {profile: [CUSTOM codes]} for every profile, "on": {profile: layout name it carries now}, "now": the same
+    and the profiles with an earlier or changed version of one}.
     The proposal: a profile of 2..n that carries Standard (Racing) of this tool, of any version (layout_kin), keeps it
-    when its original (the backup from before this tool changed it) is free, also when the user changed it in other
+    when its original (the backup from before this tool changed it) has no own key settings but distances (MERGED), also when the user changed it in other
     software since (B4 of an earlier review: that change is kept, the layout stays), and so does one
     on which writing it was interrupted, or that has no copy from before, unless an assignment of the user's is on a key
-    of the layout now (layout_key_taken); otherwise Standard goes on the first free profile of 2..n, Racing on the next
+    of the layout now (layout_key_taken); otherwise the profile a reset took it from (read_before; not 1), when its own
+    key settings are none but distances; otherwise Standard goes on the first free profile of 2..n, Racing on the next
     (a profile with own key settings is never chosen as a new destination). When only Racing has a profile, neither is
     proposed: it is not replaced by Standard, whose place the user chooses ("stays": Racing's profile then, else None).
     Profile 1 is never proposed (the keyboard starts on it; new users type there). "stale": why a recorded choice is
@@ -4399,7 +4544,7 @@ def proposal(k, plist, store, markers=None):
     markers = read_markers(store) if markers is None else markers
     wanted = {n: layout_targets(n) for n in LAYOUT_NAMES}
     known = {n: versions(n) for n in LAYOUT_NAMES}
-    custom, on, later, held, kin = {}, {}, set(), set(), {}
+    custom, on, now, later, held, kin = {}, {}, {}, set(), set(), {}
     for p in range(1, len(plist) + 1):
         try:
             ctx = profile_ctx(k, p)
@@ -4411,12 +4556,17 @@ def proposal(k, plist, store, markers=None):
         name = layout_on(k, ctx, wanted)
         if name:
             on[p] = name
-        names = [marker_layout(marker)] if marker_layout(marker) else [name] if name else layout_kin(k, ctx, known)
+        names = layout_names(k, ctx, marker, known)
+        if name or (marker is None and len(names) == 1):
+            now[p] = name or names[0]
         if names and marker is None:
-            if held_keys(k, ctx, original_files(store, ctx)):
+            if held_keys(k, ctx, original_files(store, ctx), layout_targets(names[0]).items()):
                 held.add(p)
-            if custom[p] and set(custom[p]) <= LATER and was_free(k, ctx, store):
+            first = first_custom(k, ctx, store)
+            if custom[p] and set(custom[p]) <= LATER and first is not None and set(first) <= MERGED:
                 later.add(p)
+                if set(custom[p]) - set(first):
+                    held.add(p)
         # without a copy from before (the data folder is gone, another computer) the keyboard itself tells
         alone = marker is None and custom[p] == ["nocopy"] and not layout_key_taken(k, ctx, names)
         if names and (marker_layout(marker) or not custom[p] or p in later or alone):
@@ -4424,7 +4574,7 @@ def proposal(k, plist, store, markers=None):
     free = [p for p in range(2, len(plist) + 1) if not custom[p]]
     chosen, stale = read_dest(store)
     stale = stale or (dest_problem(k, plist, chosen) if chosen else None)
-    out = {"standard": None, "racing": None, "source": "proposal", "free": free, "custom": custom, "on": on,
+    out = {"standard": None, "racing": None, "source": "proposal", "free": free, "custom": custom, "on": on, "now": now,
            "stale": stale, "stays": None}
     if chosen and not stale:
         out.update(source="choice", **chosen)
@@ -4435,13 +4585,21 @@ def proposal(k, plist, store, markers=None):
                 if out[name] is None:
                     out[name] = next((p for p in range(2, len(plist) + 1) if p in kin and fits(p, name)
                                       and p not in (out["standard"], out["racing"])), None)
+        for name, p in read_before(store).items():     # a reset took them off (cut off: some of them) and no setup since
+            if out[name] is None and 2 <= p <= len(plist) and p not in kin and set(custom[p]) <= MERGED \
+                    and p not in (out["standard"], out["racing"]):
+                out[name] = p
         for name in LAYOUT_NAMES:
             if out[name] is None:
                 out[name] = next((p for p in free if p not in (out["standard"], out["racing"])
                                   and p not in kin), None)
         if out["standard"] is None:
-            out["stays"], out["racing"] = out["racing"], None
-    out["since"] = sorted(p for p in later | held if on.get(p) == dest_of(out).get(p))
+            if out["racing"] in kin:
+                out["stays"] = out["racing"]
+            else:                                    # (only recorded, not on it: Standard goes first)
+                out["standard"] = next((p for p in free if p not in kin), None)
+            out["racing"] = None
+    out["since"] = sorted(p for p in held if on.get(p) == dest_of(out).get(p))
     return out
 
 
@@ -4451,15 +4609,20 @@ def proposal(k, plist, store, markers=None):
 LATER = {"keys", "keyoff", "actuation", "since"}
 
 
-def was_free(k, ctx, store):
-    """True when the original of a profile this tool changed (its newest complete clean backup, original_backup)
-    carries none of the user's own key settings (custom_of). False when there is none or it cannot be read."""
+# What it may find on a profile's original without another profile being proposed for a layout: setup writes only the
+# distances of the layout's analog keys and leaves the others as the user has them; reset brings all back.
+MERGED = {"actuation"}
+
+
+def first_custom(k, ctx, store):
+    """custom_of the original of a profile this tool changed (its newest complete clean backup, original_backup); None
+    when there is none or it cannot be read."""
     try:
         d = original_backup(store, ctx, None, k)
-        return d is not None and not is_found(d) and custom_of(
-            read_backup(d, ctx["profile"])[1], ctx["fid"], layout_was(store, ctx)) == []
+        return None if d is None or is_found(d) else custom_of(
+            read_backup(d, ctx["profile"])[1], ctx["fid"], layout_was(store, ctx))
     except (Refused, OSError, ValueError):
-        return False
+        return None
 
 
 def dest_of(pr):
@@ -4501,9 +4664,10 @@ def build_parser():
     su = sub.add_parser("setup", help="the two gamepad layouts on two profiles, the others type (the one command)",
                         description="Put the Standard and the Racing gamepad layout on two profiles and make every "
                         "other profile type as before, then switch gamepad mode on. Without options the layouts go "
-                        "on the first two profiles of 2 to 5 that carry none of your own key settings (status shows "
-                        "this proposal); --standard N --racing M chooses instead (M may be none) and is kept until "
-                        "reset. Your own assignments on those profiles are merged; analog keys get 0.2 mm. A profile "
+                        "where they were before the last reset, else on the first two profiles of 2 to 5 that carry "
+                        "none of your own key settings (status shows this proposal); --standard N --racing M chooses instead (M may be none) and is kept until "
+                        "reset. Your own assignments on those profiles are merged; analog keys always get "
+                        f"{ANALOG_DISTANCE / 10} mm, whatever other software set, the other keys keep yours. A profile "
                         "that was a gamepad before goes back to how it was, then types. The backups it needs are "
                         "made by itself. Every key of those two profiles that has no assignment is "
                         "switched off (reset switches it on again); its Fn combination is not changed. Run it again at any time: when all is so it changes nothing, after an "

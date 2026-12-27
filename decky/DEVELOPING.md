@@ -22,7 +22,9 @@ JavaScript dependencies, type-checks and bundles `src/`, runs the tests and writ
 `plugin.json`, `package.json`, `dist/`, `main.py`, `layouts/` and `py_modules/`; this file is not in it.
 
 The release build (`python3 release/release.py build <version>`) runs the same checks from a clean
-commit and writes the zip next to the Linux archive.
+commit and writes the zip next to the two Linux downloads.
+
+The Linux desktop window (`desktop/`) uses `src/` and `main.py` as they are: a change here changes the window too.
 
 ## Tests
     python3 -m unittest discover -s decky/tests -p 'test_*.py'   # backend, device mocked
@@ -31,8 +33,8 @@ commit and writes the zip next to the Linux archive.
 
     decky/preview/shots.sh [OUTDIR]   # panel screenshots and click checks, headless Chrome
 
-`decky/preview/` renders the real panel code with stand-in components and a fake backend, so it
-looks only roughly like Steam. The screenshots are written to the folder given as the argument.
+`decky/preview/` renders the real panel code with stand-in components (`desktop/ui.tsx`, shared with the Linux desktop
+window) and a fake backend, so it looks only roughly like Steam. It also takes screenshots of the window's page. The screenshots are written to the folder given as the argument.
 
 Many tests skip without a device backup of the keyboard, which is not part of the public source
 ([repository](https://github.com/duartebmarques/clipper-gamepad)): at 0.3.0, 260 of 343 tool tests and 55 of 98 Decky tests skipped there.

@@ -3,11 +3,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  ABSENT, CHOOSE_LABEL, DIALOG, LEGEND, NONE, READING, RESET_LABEL, SETTING_UP, SETUP_LABEL,
+  ABSENT, ACCESS_LABEL, AGAIN_LABEL, CHOOSE_LABEL, DIALOG, NONE, READING, RESET_LABEL, SETTING_UP, SETUP_LABEL,
   STARTING, SWITCHING_OFF, UNREADABLE, WEB_HUB_LABEL, WORKING, asResult, boardOf, buttonLabel, canPress, choiceAfter,
   choiceProblem, controlFace, cornerText, destinationLine, dialogStart, differenceLine, faceSize, faceText, halfCaps, jobEnded, keyCaps, keyFill, keyName,
-  mainQuiet, messageLine, nameButton, needsChoice, needsFull, pickedData, profileOptions, progressView, resetLabel, setupArgs,
-  showControls, showDestination, showProgress, showReset, showWebHub, statusLine, toChoice, unplaced, webHubLabel, webHubNext,
+  askedButton, hasRacing, LEGEND, movesAtOnce, names, readable, settle, nameButton, needsChoice, needsFull, newsLine, pickAfter, pickNote, pickedData, profileOptions, progressView, resetLabel, setupArgs,
+  accessLabel, showAccess, showControls, showDestination, showMain, showProgress, showReset, showWebHub, statusLine, splitCommand, toChoice, topLine, unplaced, webHubLabel, webHubNext,
 } from "../src/model.ts";
 import type { Action, Layout, Proposal, Result, Status } from "../src/model.ts";
 
@@ -19,6 +19,7 @@ const fresh: Status = {
   ok: true, busy: false, reachable: true, mode: "normal", active_profile: 1, message: "", proposal: prop34,
   setup: { state: "not set up", action: "setup", reason: "", line: "Not set up yet." },
 };
+const SET_LINE = "Gamepad mode is on. Standard on profile 3 (Fn+E), Racing on 4 (Fn+R). The other profiles type. Switch profiles with Fn+Q to Fn+T.";
 const setUp: Status = { ...fresh, mode: "gamepad", value: 9,
   setup: { state: "set up", action: "none", reason: "", layouts: { "3": "standard", "4": "racing" },
            line: "Standard on profile 3 (Fn+E), Racing on 4 (Fn+R). The other profiles type. Switch profiles with Fn+Q to Fn+T." } };
@@ -27,7 +28,8 @@ const both = { "3": "standard", "4": "racing" };
 const again = (action: Action, reason: string, act: string, s: Partial<Status> = {}, note = ""): Status =>
   ({ ...fresh, ...s, setup: { state: "needs the button again", action, reason, note, layouts: both,
                               line: `${reason} ${act}${note && ` ${note}`}` } });
-const modeOff = again("mode on", "Gamepad mode is off.", "Press the button to switch it on.", { value: 0 });
+const on34: Proposal = { ...prop34, line: "Standard is on profile 3 (Fn+E), Racing on 4 (Fn+R)." };      // as proposal_of says it
+const modeOff = again("mode on", "Gamepad mode is off.", "Press the button to switch it on.", { value: 0, proposal: on34 });
 const value1 = again("mode on", "Your other profiles do not type in gamepad mode yet.", "Press the button to fix it.",
   { mode: "gamepad", value: 1 });
 const repair = again("repair", "Profiles 3 and 4 are missing part of their setup.", "Press the button to fix it.",
@@ -38,7 +40,7 @@ const RESET_CUT_LINE = "Putting the keyboard back was interrupted. Press \"Put t
 const resetCut = again("finish reset", "Putting the keyboard back was interrupted.", RESET_CUT_LINE.slice(43));
 const refused = again("choose", "Profile 3 cannot get Standard: its settings are damaged.", "Press Change to choose another profile.");
 const replug = again("replug", "Profile 2 could not be read.", "Unplug and replug the keyboard, then press the button again.");
-const HUB_NEXT = "Now open Corsair's Web Hub page in a Chromium-based browser. When you are done, close it and press " +
+const HUB_NEXT = "Now open Corsair's Web Hub page (https://www.corsair.com/web-hub) in Chrome, Edge or Brave. When you are done, close it and press " +
   "\"Set up the gamepad profiles\".";
 const hubOk: Result = { ok: true, job: "webhub", message: HUB_NEXT };
 const oneFree: Status = { ...fresh, proposal: { ...prop34, racing: null, free: [3],
@@ -47,12 +49,12 @@ const noneFree: Status = { ...fresh, proposal: { ...prop34, standard: null, raci
   line: "Every profile from 2 to 5 carries your own key settings. Choose where the layouts go." } };
 const absent: Status = { ok: false, mode: "absent", active_profile: null, message: "Keyboard not found. Plug it in." };
 const other: Status = { ok: false, other: true, mode: "normal", active_profile: null,
-  message: "Another program (brave) is using the keyboard; this panel leaves it alone until it is done." };
+  message: "Another program (brave) is using the keyboard. Close it when you are done with it: until then Clipper Gamepad leaves the keyboard alone." };
 
 test("status line: one plain sentence per state", () => {
   assert.equal(statusLine(undefined), READING);
   assert.equal(statusLine(fresh), "Not set up yet.");
-  assert.equal(statusLine(setUp), setUp.setup!.line);
+  assert.equal(statusLine(setUp), SET_LINE);                                   // that it is on, then where
   assert.equal(statusLine(absent), "Keyboard not found. Plug it in.");
   assert.equal(statusLine({ ...absent, message: "" }), ABSENT);
   assert.equal(statusLine(other), other.message);
@@ -97,7 +99,6 @@ test("status line during a run: says the run is going and not to unplug, whateve
   const busy = { ...fresh, busy: true, progress: { job: "reset" as const, step: 1, total: 3, text: "x" } };
   assert.equal(statusLine(busy), `Putting the keyboard back. ${keep}`);         // reopened during it
   assert.equal(statusLine({ ...fresh, busy: true }), `${WORKING} ${keep}`);
-  assert.equal(messageLine(fresh, "setup", null), null);                        // said once, on top
   // during a reset nothing "goes on" a profile; during a setup the sentence stays
   assert.equal(destinationLine(resetCut, null, "reset"), "");
   assert.equal(destinationLine(busy, null), "");
@@ -111,23 +112,167 @@ test("after Use Corsair Web Hub the next step is on top, said once; gone when th
   assert.equal(webHubNext(modeOff, hubOk), HUB_NEXT);
   assert.equal(webHubNext(modeOff, null), null);
   assert.equal(webHubNext(modeOff, { ...hubOk, job: "setup" }), null);
-  assert.equal(messageLine(modeOff, null, hubOk), null);
+  assert.equal(newsLine(modeOff, null, hubOk), "");
   assert.equal(statusLine(other, null, null, hubOk), other.message);            // Web Hub holds the keyboard: both
-  assert.deepEqual(messageLine(other, null, hubOk), { text: HUB_NEXT, warn: false });
-  assert.equal(statusLine(setUp, null, null, hubOk), setUp.setup!.line);        // switched on elsewhere: outdated
-  assert.equal(messageLine(setUp, null, hubOk), null);
-  assert.deepEqual(messageLine(setUp, null, { ok: false, job: "webhub", message: "It did not switch." }),
+  assert.equal(newsLine(other, null, hubOk), "");                               // its button is not there meanwhile
+  assert.equal(statusLine(setUp, null, null, hubOk), SET_LINE);        // switched on elsewhere: outdated
+  assert.equal(newsLine(setUp, null, hubOk), "");
+  assert.deepEqual(topLine(setUp, null, null, { ok: false, job: "webhub", message: "It did not switch." }),
     { text: "It did not switch.", warn: true });
   assert.equal(statusLine(resetCut, null, null, hubOk), RESET_CUT_LINE);        // something else to press first
 });
 
-test("the main button is quiet only when everything is set up and no pick waits", () => {
-  assert.equal(mainQuiet(setUp, null, null), true);
-  assert.equal(mainQuiet(setUp, null, "webhub"), true);                         // does not change its look mid-run
-  assert.equal(mainQuiet(setUp, null, "setup"), false);
-  assert.equal(mainQuiet(setUp, { standard: 5, racing: 3 }, null), false);
-  for (const s of [undefined, absent, fresh, modeOff, value1, repair, resetCut]) assert.equal(mainQuiet(s, null, null), false);
-  assert.equal(canPress(setUp, null), true);
+test("the main button is there unless all is set up and no pick waits; asked for unless another button or a replug is", () => {
+  const pick = { standard: 5, racing: 3 };
+  assert.equal(showMain(setUp, null, null), false);
+  assert.equal(showMain(setUp, null, "webhub"), false);                         // does not appear mid-run
+  assert.equal(showMain(absent, null, "webhub"), false);                        // the keyboard reconnects
+  assert.equal(showMain(setUp, null, "setup"), true);
+  assert.equal(showMain(setUp, pick, null), true);                              // a moved choice
+  for (const s of [fresh, oneFree, noneFree, modeOff, value1, repair, setupCut, resetCut, refused, replug, { ...fresh, setup: null }]) {
+    assert.equal(showMain(s, null, null), true, s.setup?.action);
+  }
+  for (const s of [undefined, absent, other]) assert.equal(showMain(s, null, null), false);
+  const asks = (s?: Status, choice: typeof pick | null = null) => askedButton(s, null, choice, topLine(s, null, choice, null));
+  for (const s of [fresh, modeOff, value1, repair, setupCut, noneFree]) assert.equal(asks(s), "main", s.setup!.action);
+  assert.deepEqual([undefined, absent, other, setUp, resetCut, refused, replug].map((s) => asks(s)),
+    [null, null, null, null, "reset", "change", null]);
+  for (const s of [setUp, refused]) assert.equal(asks(s, pick), "main");
+  // while a job runs its own button, also of one this panel did not start
+  assert.deepEqual((["setup", "reset", "webhub", "access"] as const).map((j) => askedButton(setUp, j, null, topLine(setUp, j, null, null))),
+    ["main", "reset", "webhub", "access"]);
+});
+
+test("a pick that changes nothing on a keyboard all set up does not wait for a press", () => {
+  assert.equal(pickAfter(setUp, { standard: 3, racing: 4 }), null);
+  for (const pick of [{ standard: 4, racing: 3 }, { standard: 3, racing: null }]) assert.equal(pickAfter(setUp, pick), pick);
+  const same = { standard: 3, racing: 4 };
+  for (const s of [undefined, fresh, modeOff, repair]) assert.equal(pickAfter(s, same), same);
+  // no Racing because no profile was free: choosing "none" is news to the backend; chosen before, it is not
+  const none = { standard: 3, racing: null }, free1 = { ...setUp, proposal: oneFree.proposal };
+  assert.equal(pickAfter(free1, none), none);
+  assert.equal(pickAfter({ ...free1, proposal: { ...oneFree.proposal!, source: "choice" } }, none), null);
+});
+
+test("a failure stands on top in the status line's place, in full and once, until the status says something else", () => {
+  const cut: Result = { ok: false, job: "setup", message: "The setup stopped half-way." };
+  assert.deepEqual(topLine(setupCut, null, null, cut), { text: cut.message, warn: true });
+  assert.equal(newsLine(setupCut, null, cut), "");
+  assert.deepEqual(topLine(fresh, null, null, null), { text: "Not set up yet.", warn: false });
+  assert.equal(topLine(fresh, "setup", null, cut).warn, false);                 // a new press
+  assert.equal(topLine({ ...fresh, busy: true }, null, null, cut).warn, false);
+  // while the keyboard cannot be read its status speaks alone: the button the failure names is not there
+  for (const s of [undefined, absent, other, { ...fresh, setup: null }]) {
+    assert.equal(readable(s), false);
+    assert.deepEqual(topLine(s, null, null, cut), { text: statusLine(s), warn: false });
+  }
+  // where the layouts are is said under it, when the status line cannot; the success before the failure is not repeated
+  assert.equal(destinationLine({ ...setUp, proposal: on34 }, null, null, true), on34.line);
+  assert.equal(topLine(modeOff, null, null, { ...cut, message: "Standard is now on profile 3 (Fn+E). Switch profiles with Fn+Q to " +
+    "Fn+T. Gamepad mode did not switch on; press it." }).text, "Gamepad mode did not switch on; press it.");
+  assert.equal(names({ text: `press "${RESET_LABEL}" to undo it`, warn: true }, RESET_LABEL), true);
+  assert.equal(names({ text: `press "${RESET_LABEL}" to undo it`, warn: false }, RESET_LABEL), false);
+});
+
+test("the last failure stays until its goal is met or a readable status says something else than right after it", () => {
+  const none = { last: null, line: null, choice: null };
+  const cut: Result = { ok: false, job: "setup", message: "x" }, after = (last: Result, choice = null) => ({ last, line: null, choice });
+  const first = settle(after(cut), setupCut);
+  assert.deepEqual(first, { ...after(cut), line: statusLine(setupCut) });
+  for (const s of [undefined, setupCut, { ...setupCut, busy: true }, absent, other, { ...fresh, setup: null }]) assert.equal(settle(first, s)?.last, cut);
+  assert.deepEqual(settle(first, modeOff), none);
+  for (const s of [absent, other]) assert.deepEqual(settle(after(cut), s), after(cut));   // it cannot be what to compare with
+  // the goal is met after all: the job's last check failed, not the job
+  const reset = { ...cut, job: "reset" as const }, hub = { ...cut, job: "webhub" as const };
+  assert.deepEqual([settle(after(cut), setUp), settle(after(reset), fresh), settle(after(hub), modeOff)], [none, none, none]);
+  assert.deepEqual([settle(after(cut), fresh).last, settle(after(reset), setUp).last, settle(after(reset), modeOff).last,
+    settle(after(hub), setUp).last], [cut, reset, reset, hub]);
+  // a moved choice that failed is not met by the layouts still in their old places; carried out, it waits no more
+  const pick = { standard: 5, racing: 3 };
+  assert.deepEqual(settle({ ...after(cut), choice: pick }, setUp), { last: cut, line: statusLine(setUp), choice: pick });
+  const moved = { ...setUp, proposal: { ...prop34, ...pick, source: "choice" as const } };
+  assert.deepEqual(settle({ ...after(cut), choice: pick }, moved), none);
+  // a profile gives no answer: such a status neither ends the failure nor is what to compare with (after the replug it asks for)
+  for (const last of [cut, reset]) {
+    assert.deepEqual(settle(after(last), replug), after(last));
+    assert.equal(settle(settle(settle(after(last), replug), absent), modeOff).last, last);
+  }
+  // a success: over once the status says something else; Web Hub's next step has its own end
+  const ok = { ...reset, ok: true };
+  assert.equal(settle(settle(after(ok), fresh), fresh).last, ok);
+  assert.equal(settle(settle(after(ok), fresh), modeOff).last, null);
+  assert.deepEqual(settle(after(hubOk), other), after(hubOk));
+});
+
+test("a failure names the button that helps, and what was in the way as over", () => {
+  const said = (message: string, job: Result["job"] = "reset") => asResult({ ok: false, message }, job!).message;
+  assert.equal(said("Keyboard not found. Plug it in. Nothing on the keyboard was changed."),
+    'The keyboard was not found. Nothing on the keyboard was changed. Press "Put the keyboard back as it was" again.');
+  assert.equal(said("Another program (brave) is using the keyboard. Close it, then try again. Nothing was written.", "setup"),
+    'Another program (brave) was using the keyboard. Nothing was written. Press "Set up the gamepad profiles" again.');
+  assert.equal(said("The keyboard is not found now, so no profile was put back. Plug it in, then press \"X\" again."),
+    'The keyboard was not found, so no profile was put back. Press "X" again.');
+  assert.equal(said("Gamepad mode is still on. Try again.", "webhub"), 'Gamepad mode is still on. Press "Use Corsair Web Hub" again.');
+  assert.equal(said("The keyboard is there, but this user may not open it. Allow access once: your system asks for a password, then " +
+    "installs a small rule for this keyboard. Nothing on the keyboard was changed.", "setup"),
+    'The keyboard could not be opened. Nothing on the keyboard was changed. Press "Set up the gamepad profiles" again.');
+  assert.equal(asResult({ ok: true, message: "Keyboard not found. Plug it in." }, "setup").message, "Keyboard not found. Plug it in.");
+});
+
+test("without Racing the panel does not speak of it: the pick's word, else the proposal's; unknown while not read", () => {
+  assert.deepEqual([setUp, fresh, noneFree, oneFree, undefined, absent].map((s) => hasRacing(s, null)), [true, true, true, false, null, null]);
+  assert.equal(hasRacing(setUp, { standard: 3, racing: null }), false);
+  assert.equal(hasRacing(oneFree, { standard: 3, racing: 4 }), true);
+});
+
+test("after a press that went well only what the status does not say is added", () => {
+  const ok = (message: string, job: Result["job"] = "setup"): Result => ({ ok: true, job, message });
+  const said = "Standard is now on profile 3 (Fn+E) and Racing is now on profile 4 (Fn+R), and profiles 1, 2 and 5 type " +
+    "as before. Switch profiles with Fn+Q to Fn+T.";
+  assert.equal(newsLine(setUp, null, ok(said)), "");
+  assert.equal(newsLine(setUp, null, ok("Gamepad mode is on again. The gamepad layouts are where they were.")), "");
+  assert.equal(newsLine(setUp, null, ok(`${said} Profile 4 was left as it is: it has gamepad buttons that this tool did not make.`)),
+    "Profile 4 was left as it is: it has gamepad buttons that this tool did not make.");
+  // the button is needed again: where the layouts are stands below, why it is needed in the status; neither twice
+  assert.equal(newsLine(modeOff, null, ok(`${said} Gamepad mode did not switch on.`)), "Gamepad mode did not switch on.");
+  const game = "The settings of the keyboard's own Game Mode (Fn+G) could not be switched off.";
+  assert.equal(newsLine(again("repair", game, "Press the button to fix it."), null, ok(`${said} ${game}`)), "");
+  const back = "Every profile this tool changed is back as it was. Gamepad mode is off, so the keyboard types normally.";
+  assert.equal(newsLine(fresh, null, ok(back, "reset")), back);
+  assert.equal(newsLine(fresh, "setup", ok(back, "reset")), "");
+});
+
+test("no access rights: one button of the desktop window, its result, then the status again", () => {
+  const closed: Status = { ok: false, access: true, mode: "unknown", active_profile: null, message: "This user may not open it. Allow access once." };
+  assert.equal(showAccess(closed, null), true);
+  assert.equal(showAccess(closed, "access"), true);
+  for (const s of [undefined, fresh, setUp, absent, other]) assert.equal(showAccess(s, null), false);
+  assert.equal(showControls(closed, "access"), false);
+  assert.equal(showMain(closed, null, "access"), false);
+  assert.equal(showProgress(closed, "access"), false);
+  assert.doesNotMatch(statusLine(closed, "access"), /unplug/);
+  const no: Result = { ok: false, job: "access", message: "Cancelled." }, yes: Result = { ...no, ok: true, message: "Replug it." };
+  assert.deepEqual(topLine(closed, null, null, no), { text: "Cancelled.", warn: true });
+  const kept = { last: no, line: null, choice: null };
+  assert.deepEqual(settle(settle(kept, closed), absent), kept);                               // stays after the next reads
+  assert.deepEqual(settle(kept, fresh), { last: null, line: null, choice: null });            // allowed after all
+  const replug: Status = { ...closed, replug: true, message: "The rule is installed. Unplug the keyboard and plug it in again." };
+  assert.deepEqual(topLine(replug, null, null, yes), { text: replug.message, warn: false });   // allowed, not open yet
+  assert.deepEqual(settle(kept, replug), { last: null, line: null, choice: null });           // the rule came another way: replug now
+  assert.deepEqual([no, { ...no, message: "No window. Run this: sudo cp a b" }].map((l) => accessLabel(topLine(closed, null, null, l))),
+    [ACCESS_LABEL, AGAIN_LABEL]);                                                             // beside the command: a retry
+  const asks = (s: Status, last: Result | null) => askedButton(s, null, null, topLine(s, null, null, last));
+  assert.deepEqual([asks(closed, null), asks(closed, no), asks(replug, null), asks(replug, yes)], ["access", "access", null, null]);
+  assert.equal(asks(closed, { ...no, message: "No password window. Run this: sudo cp a b" }), null);
+  assert.equal(asResult({ ok: false, message: "It was refused. Try again, or ask." }, "access").message,
+    'It was refused. Press "Allow access" again, or ask.');
+  assert.deepEqual(splitCommand("Run this: sudo cp a b && sudo c"), ["Run this:", "sudo cp a b && sudo c"]);
+  assert.deepEqual(splitCommand("Cancelled."), ["Cancelled.", ""]);
+  assert.equal(topLine(fresh, null, null, yes).text, "Not set up yet.");
+  assert.equal(newsLine(fresh, null, yes), "");
+  assert.match(asResult(null, "access").message, new RegExp(`"${ACCESS_LABEL}" again`));
+  const pick = { standard: 5, racing: 3 };
+  assert.equal(choiceAfter("access", true, pick), pick);
 });
 
 test("a status read is a full one until the keyboard was read well: after a replug the old finding must go", () => {
@@ -154,23 +299,22 @@ test("where the layouts go: the proposal, else the pick not yet sent, in the bac
   // set up but Racing still without a free profile: only that (the status line has said where Standard is)
   const oneFreeSet = { ...oneFree, setup: { ...setUp.setup!, layouts: { "3": "standard" } } };
   assert.equal(destinationLine(oneFreeSet, null), "Racing has no free profile: press Change to pick one.");
-  // the button is needed again and the layouts are where it puts them: they "are" there; else the proposal
-  assert.equal(destinationLine(modeOff, null), "Standard is on profile 3, Racing on 4.");
-  assert.equal(destinationLine(value1, null), "Standard is on profile 3, Racing on 4.");
-  assert.equal(destinationLine({ ...modeOff, proposal: { ...prop34, racing: null, source: "choice" },
-    setup: { ...modeOff.setup!, layouts: { "3": "standard" } } }, null), "Standard is on profile 3; no Racing.");
-  assert.equal(destinationLine({ ...modeOff, setup: { ...modeOff.setup!, layouts: { "3": "standard" } } }, null), prop34.line);
-  assert.equal(destinationLine({ ...modeOff, setup: { ...modeOff.setup!, layouts: { "5": "standard", "4": "racing" } } }, null),
-    prop34.line);
-  assert.equal(destinationLine({ ...modeOff, interrupted: [{}] }, null), prop34.line);    // half-written: not "is on"
+  // the button is needed again: the backend says where the layouts are or go
+  assert.equal(destinationLine(modeOff, null), on34.line);
+  // a move that failed: the backend knows the pick and says where the layouts are meanwhile; another pick is the user's news
+  const pending: Status = { ...setUp, proposal: { ...prop34, standard: 5, racing: 3, source: "choice",
+    line: "Standard goes on profile 5 (Fn+T), Racing on 3 (Fn+E), as you chose. Now Standard is on profile 3 (Fn+E)." } };
+  assert.equal(destinationLine(pending, { standard: 5, racing: 3 }, null, true), pending.proposal!.line);
+  assert.equal(destinationLine(pending, { standard: 5, racing: null }, null, true), "Standard goes on profile 5 (Fn+T); no Racing, as you chose.");
   // shown in every state the keyboard can be set up from, also once set up (an option to change by hand)
   assert.equal(showDestination(fresh, null), true);
   assert.equal(showDestination(setUp, null), true);
   assert.equal(showDestination(oneFreeSet, null), true);
   assert.equal(showDestination({ ...setUp, proposal: { ...prop34, racing: null, source: "choice" } }, null), true);
   assert.equal(showDestination(modeOff, null), true);
-  assert.equal(showDestination(fresh, "setup"), true);      // stays (Change disabled): the picture does not jump
-  assert.equal(showDestination({ ...fresh, busy: true }, null), true);
+  assert.equal(showDestination(fresh, "setup"), false);     // the progress takes its place: the picture does not jump
+  assert.equal(showDestination({ ...fresh, busy: true }, null), false);
+  assert.equal(showDestination(setUp, "webhub"), true);     // no progress: Change stays (disabled)
   assert.equal(showDestination({ ...fresh, proposal: null }, null), false);
   assert.equal(showDestination(absent, null), false);
 });
@@ -243,9 +387,6 @@ test("progress: Step k of n with the backend's step text; the bar fills by steps
   assert.equal(showProgress(fresh, "setup"), true);
   assert.equal(showProgress({ ...fresh, busy: true }, null), true);
   assert.equal(showProgress(fresh, null), false);
-  assert.deepEqual(messageLine(fresh, null, { ok: false, message: "The setup stopped half-way." }),
-    { text: "The setup stopped half-way.", warn: true });
-  assert.equal(messageLine(fresh, null, null), null);
   // busy decides; the step text is only shown (L4 of an earlier review)
   assert.equal(jobEnded({ busy: false }, null), true);
   assert.equal(jobEnded({ busy: true }, null), false);
@@ -255,12 +396,20 @@ test("progress: Step k of n with the backend's step text; the bar fills by steps
 
 test("the Change dialog: each profile free or the user's own; Racing may be none; one profile cannot take both", () => {
   assert.deepEqual(profileOptions(prop34, false).map((o) => o.label),
-    ["1 - free", "2 - your own key settings, kept in a backup", "3 - free", "4 - free", "5 - free"]);
-  // profiles the setup leaves as they are : said so, not "kept in a backup"
+    ["1 - free", "2 - your settings", "3 - free", "4 - free", "5 - free"]);
+  // a profile that holds a layout names it, whatever settings it carries besides
+  assert.deepEqual(profileOptions({ ...prop34, custom: { "2": "keys switched off", "4": "actuation" } }, false, both).map((o) => o.label),
+    ["1 - free", "2 - your settings", "3 - Standard now", "4 - Racing now", "5 - free"]);
+  // profiles the setup leaves as they are: said so, and why once picked
   assert.deepEqual(profileOptions({ ...prop34, custom: { "1": "changed outside this tool since this tool changed it",
     "3": "changed by this tool earlier, no copy from before", "4": "could not be read" } }, false).map((o) => o.label),
-    ["1 - left as it is: changed outside this tool since", "2 - free", "3 - left as it is: no copy from before",
-     "4 - could not be read", "5 - free"]);
+    ["1 - left as it is", "2 - free", "3 - left as it is", "4 - could not be read", "5 - free"]);
+  const kept = { ...prop34, custom: { "1": "changed outside this tool since this tool changed it",
+    "3": "changed by this tool earlier, no copy from before" } };
+  assert.equal(pickNote(kept, {}, [1, 4]), "Profile 1 stays as it is: it was changed outside this tool since.");
+  assert.equal(pickNote(kept, {}, [4, 3]), "Profile 3 stays as it is: there is no copy of it from before.");
+  assert.equal(pickNote(kept, { "3": "standard" }, [3, 4]), null);
+  assert.equal(pickNote(prop34, {}, [2, NONE]), null);
   const rac = profileOptions(prop34, true);
   assert.deepEqual(rac[rac.length - 1], { data: NONE, label: DIALOG.none });
   assert.deepEqual(dialogStart(prop34, null), { standard: 3, racing: 4 });
@@ -271,6 +420,11 @@ test("the Change dialog: each profile free or the user's own; Racing may be none
   assert.equal(choiceProblem(3, NONE), null);
   assert.deepEqual(toChoice(5, NONE), { standard: 5, racing: null });
   assert.deepEqual(toChoice(5, 3), { standard: 5, racing: 3 });
+});
+
+test("once set up the dialog's press moves the layouts itself; before that, or while something is left to do, the pick waits", () => {
+  assert.equal(movesAtOnce(setUp), true);
+  for (const s of [undefined, fresh, modeOff, repair, setupCut, resetCut, refused, replug]) assert.equal(movesAtOnce(s), false);
 });
 
 test("picker bug: a dropdown reports the option object (as Steam's does), never a DOM event", () => {
@@ -306,7 +460,7 @@ test("keyboard picture: every bound key has a place and a label; one layout only
   assert.equal(Object.values(by).filter((c) => c.top).length, 28);
   assert.ok(!LEGEND.some((l) => /BK|ST|GD/.test(l)));
   assert.ok(LEGEND.includes("Quick = Steam's Quick Access menu (the ... button)"));
-  assert.equal(LEGEND.at(-1), "Other keys do nothing on these two profiles");
+  assert.equal(LEGEND.at(-1), "Other keys do nothing here");
   assert.equal(by.menu.top!.role, "dpad");
   assert.equal(by.w.analog && by.capslock.analog && !by.lshift.analog && !by.space.analog, true);
   assert.equal(by.fn.top, null);                           // never bound (firmware)
@@ -419,7 +573,7 @@ test("a missing or malformed reply becomes one plain sentence", () => {
     for (const [job, label] of [["setup", SETUP_LABEL], ["reset", RESET_LABEL], ["webhub", WEB_HUB_LABEL]] as const) {
       const a = asResult(r, job);
       assert.equal(a.ok, false);
-      assert.equal(a.message, `No reply from the plugin. Close and reopen this menu, then press "${label}" again.`);
+      assert.equal(a.message, `Clipper Gamepad did not answer. Press "${label}" again.`);
     }
   }
 });

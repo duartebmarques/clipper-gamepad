@@ -80,6 +80,65 @@ class Helpers(unittest.TestCase):
         self.assertEqual(got, ["gamepad.py", "layouts/other.json", "layouts/racing.json"])
 
 
+class AppImage(unittest.TestCase):
+    """check_appimage on a small stand-in tree."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.d = tmp.name
+        self.appdir, self.src = os.path.join(self.d, "AppDir"), os.path.join(self.d, "src")
+        self.app = os.path.join(self.appdir, "resources", "app")
+        for rel in release.APPIMAGE_FILES:
+            for base in (self.src, self.app):
+                self.put(os.path.join(base, rel), rel)
+        self.put(os.path.join(self.app, "desktop", "page.js"), "x")
+        self.put(os.path.join(self.app, "package.json"), '{"version": "1.2.3"}')
+        self.image = os.path.join(self.d, "a.AppImage")
+        self.head(b"\x7fELF\x02\x01\x01\x00AI\x02")
+
+    def put(self, p, text):
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def head(self, data, mode=0o755):
+        with open(self.image, "wb") as f:
+            f.write(data)
+        os.chmod(self.image, mode)
+
+    def check(self):
+        release.check_appimage(self.image, self.appdir, self.src, "1.2.3")
+
+    def refused(self, why):
+        with self.assertRaises(release.ReleaseError) as cm:
+            self.check()
+        self.assertIn(why, str(cm.exception))
+
+    def test_a_good_one_passes(self):
+        self.check()
+
+    def test_not_an_appimage(self):
+        self.head(b"\x7fELF\x02\x01\x01\x00\x00\x00\x00")
+        self.refused("not an executable AppImage")
+        self.head(b"\x7fELF\x02\x01\x01\x00AI\x02", 0o644)
+        self.refused("not an executable AppImage")
+
+    def test_another_backend_a_leftover_or_a_missing_file(self):
+        self.put(os.path.join(self.app, "decky", "main.py"), "a fork")
+        self.refused("decky/main.py is not the commit's")
+        self.put(os.path.join(self.app, "decky", "main.py"), "decky/main.py")
+        self.put(os.path.join(self.app, "tools", "__pycache__", "x.pyc"), "x")
+        self.refused("x.pyc")
+        os.remove(os.path.join(self.app, "tools", "__pycache__", "x.pyc"))
+        os.remove(os.path.join(self.app, "desktop", "bridge.py"))
+        self.refused("desktop/bridge.py")
+
+    def test_another_version(self):
+        self.put(os.path.join(self.app, "package.json"), '{"version": "1.2.4"}')
+        self.refused("another version")
+
+
 class Review2Fixes(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

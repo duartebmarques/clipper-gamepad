@@ -159,6 +159,11 @@ class Kb:
         r = self.tx(C_GET, [prop & 0xFF, prop >> 8])
         return r[5:9] if r and not r[1] and not r[4] else None
 
+    def answers(self, prop):
+        """True when the keyboard answers a GET of prop, also when it answers that it has none."""
+        r = self.tx(C_GET, [prop & 0xFF, prop >> 8])
+        return bool(r and not r[1])
+
     def setprop(self, p, v):
         return self.ok(self.tx(C_SET, [p & 0xFF, p >> 8, v, 0, 0, 0]), f"SET {p:#x}={v}")
 

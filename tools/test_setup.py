@@ -1,6 +1,7 @@
 """The one action (the design): `setup --profile N` from every starting state and `reset`, on
 the fake keyboard holding a keyboard dump (tools/test_gamepad.FileDevice through the real bp.Kb and its
 whitelist), plus the interruption walk over both (tools/test_faults.Walk)."""
+import contextlib
 import json, os, re, shutil, sys, unittest
 from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -464,14 +465,17 @@ class Setup(SetupBase):
         self.assertEqual(self.verdict_part(), "needs gamepad.py setup again (profile 2 could not be read; unplug and "
                                               "replug the keyboard first)")
         msg = self.setup(3)
-        self.assertTrue(msg.startswith("FAIL Profile 2 could not be read, so nothing was changed; unplug and replug the "
-                                       "keyboard, then run the same command again. Details: "), msg)
+        self.assertTrue(msg.startswith("FAIL Profile 2 could not be read, so nothing was changed; run the same command "
+                                       "again, and if that does not help, unplug and replug the keyboard first. Details: "),
+                        msg)
         self.assertEqual(self.changed(), [])
         self.assertEqual(self.cycles, [])
         msg = self.reset()
-        self.assertTrue(msg.startswith("FAIL Profile 2 could not be read, so no profile was put back; unplug and replug "
-                                       "the keyboard, then run gamepad.py reset again. Gamepad mode is off"), msg)
+        self.assertTrue(msg.startswith("FAIL Profile 2 could not be read, so no profile was put back; run gamepad.py "
+                                       "reset again, and if that does not help, unplug and replug the keyboard first. "
+                                       "Gamepad mode is off"), msg)
         self.assertEqual(self.changed(), [])
+        self.assertIsNone(gamepad.read_run(self.store))           # neither changed anything
         self.dev.heal()
         self.ok(self.setup(3))
         self.assert_set_up(3)
@@ -698,7 +702,8 @@ class Review3(SetupBase):
 
     def test_f1_put_back_says_the_mode_it_reads_after_a_failed_switch(self):
         for fault, said in (("lost", "Gamepad mode is off now, but no profile was put back yet; run gamepad.py reset again."),
-                            ("gone", "The keyboard is not found now. Plug it in, then run gamepad.py reset again.")):
+                            ("gone", "The keyboard is not found now, so no profile was put back. Plug it in, then run "
+                                     "gamepad.py reset again.")):
             with self.subTest(fault):
                 self.ok(self.setup(3))
                 self.dev.written.clear()
@@ -799,6 +804,9 @@ class Review3(SetupBase):
             "FAIL Gamepad mode did not switch off, so no profile was put back: gamepad mode is still on and every "
             "profile is as it was; run gamepad.py reset again. Details: "), msg)
         self.assertEqual(self.dev.written, written)
+        self.assertTrue(self.verdict_part().startswith("needs gamepad.py reset again (putting the keyboard back was"))
+        self.ok(self.setup(2))                    # the other command instead: nothing to write, and the record goes
+        self.assertEqual(self.dev.written, written)
         self.assert_set_up(2)
         self.assert_back()
 
@@ -819,8 +827,8 @@ class Review3(SetupBase):
         self.dev.fault(lambda c, f, s: c == bp.C_OPEN and f == 28013, "drop", None)
         msg = self.setup(2)
         self.assertTrue(msg.startswith("FAIL Profile 2 could not get Standard: its settings could not be read; "
-                                       "unplug and replug the keyboard, then run the same command again. Nothing was "
-                                       "changed, and gamepad mode is still on. Details: "), msg)
+                                       "run the same command again, and if that does not help, unplug and replug the "
+                                       "keyboard first. Nothing was changed, and gamepad mode is still on. Details: "), msg)
         self.assertEqual((self.dev.written, self.cycles), (written, cycles))
         self.dev.heal()
         self.ok(self.setup(2))
@@ -1091,7 +1099,8 @@ class TwoLayouts(SetupBase):
                 sent[key] = f[acts[0][1]]
             self.assertEqual(sent[K["capslock"]], bp.remap_file(bp.R_GAMEPAD, gamepad.CONTROLS["lt"]))
             self.assertEqual([n for n in ("lshift", "e", "lctrl") if K[n] in sent], [])
-            self.assertEqual([dist(act, n) for n in ("lshift", "capslock")], [20, 2])
+            self.assertEqual([dist(act, n) for n in ("lshift", "capslock")],
+                             [20, gamepad.ANALOG_DISTANCE])
             km, km0 = f[amap_of + 3], self.orig[amap_of + 3]      # Caps Lock's own function is switched off
             self.assertEqual((km0[2 + K["capslock"]] & 1, km[2 + K["capslock"]] & 1), (1, 0))
         self.assertEqual(self.unnamed(), [])
@@ -1222,7 +1231,8 @@ class TwoLayouts(SetupBase):
         self.assertEqual(self.unnamed(), [])
         self.assert_back()
         self.assertFalse(os.path.exists(os.path.join(self.store, gamepad.DEST_FILE)))
-        self.assertIn("proposal: standard=3 racing=4; ", self.verdict())
+        # Racing where it was; profile 5 has an actuation file that is not known: Standard on the next free one
+        self.assertIn("proposal: standard=4 racing=3; ", self.verdict())
 
     def test_one_free_profile(self):
         f = self.dev.files
@@ -1485,7 +1495,7 @@ class PadFlag(SetupBase):
         self.dev.written.clear()
         code = gamepad.main(["gamepad.py", "webhub"])
         self.assertEqual((code, sent, self.dev.props[gamepad.P_GAMEPAD]), (0, [9, 0], 0))
-        self.assertTrue(gamepad.cmd_webhub().startswith("OK Now open Corsair's Web Hub page in a "))
+        self.assertTrue(gamepad.cmd_webhub().startswith("OK Now open Corsair's Web Hub page (https://www.corsair.com/web-hub) in Chrome, "))
         self.assertEqual(sent, [9, 0])                            # off already: nothing is sent
         self.assertEqual(self.verdict_part(), "needs gamepad.py setup again (gamepad mode is off)")
         msg = self.setup()                        # nothing moved: it does not say "is now on"
@@ -2036,12 +2046,14 @@ class QaTypingFlag(SetupBase):
         self.assertIsNone(self.record())
         self.assert_back()
 
-    def test_q2_a_record_left_behind_is_not_believed_once_all_is_back_or_the_mode_is_on(self):
-        gamepad.write_run(self.store, "reset")
-        self.assertEqual(self.verdict_part(), "not set up")
-        self.ok(self.setup())
-        gamepad.write_run(self.store, "reset")
-        self.assertTrue(self.verdict_part().startswith("set up ("))
+    def test_q2_an_unfinished_reset_is_said_whatever_it_had_done_and_a_setups_record_says_nothing_by_itself(self):
+        for was in ("not set up", "set up ("):
+            gamepad.write_run(self.store, "setup")
+            self.assertTrue(self.verdict_part().startswith(was))
+            gamepad.write_run(self.store, "reset")
+            self.assertTrue(self.verdict_part().startswith("needs gamepad.py reset again ("))
+            self.ok(self.setup())
+            self.assertIsNone(self.record())
         for raw in ("{", "[]", '{"command": 3}', '{"command": "rm"}'):
             with open(os.path.join(self.store, gamepad.RUN_FILE), "w") as fh:
                 fh.write(raw)
@@ -2151,9 +2163,18 @@ class QaTypingFlag(SetupBase):
     def test_t4_web_hub_leads_with_the_next_step(self):
         self.ok(self.setup())
         PadFlag.mode_device(self)
-        self.assertEqual(gamepad.cmd_webhub(), "OK Now open Corsair's Web Hub page in a Chromium-based browser; gamepad mode "
-                         "is off for it. When you are done, close it and run: gamepad.py setup. Until then type on one of "
-                         "your other profiles (Fn+Q to Fn+T); the ones with a gamepad layout are not meant to type.")
+        self.assertEqual(gamepad.cmd_webhub(), "OK Now open Corsair's Web Hub page (https://www.corsair.com/web-hub) in Chrome, "
+                         "Edge or Brave; gamepad mode is off for it. When you are done, close it and run: gamepad.py setup. "
+                         "Until then type on profile 1, 2 or 5 (Fn+Q, Fn+W, Fn+T).")
+
+    def test_web_hub_names_no_profile_that_it_does_not_know_to_type(self):
+        self.assertTrue(gamepad.web_hub_text().endswith(" Until then every profile types."))
+        self.ok(self.setup())
+        self.set_mode(0)
+        with mock.patch.object(gamepad, "typing_states", return_value=["types"] + ["silent"] * 4):
+            self.assertTrue(gamepad.web_hub_text().endswith(" Until then type on profile 1 (Fn+Q)."))
+        self.dev.dead = True
+        self.assertTrue(gamepad.web_hub_text().endswith(" Until then type on a profile without a gamepad layout."))
 
     def test_next_action(self):
         D = {3: "standard", 4: "racing"}
@@ -2193,7 +2214,8 @@ class SecondLook(SetupBase):
             self.dev.files[fid] = bp.actuation_file(self.dev.files[fid], [key], d)[0]
 
     # ---- M1
-    def test_m1_own_distances_on_a_layout_profile_stay_without_the_data_folder(self):
+    def test_m1_own_distances_on_a_layout_profile_without_the_data_folder(self):
+        """The analog keys are set again (the user's rule of 2026-12-27), saved first; the other keys' stay."""
         for want in (dict.fromkeys(self.distances(28020), 10), dict.fromkeys(self.ANALOG_3, 10)):
             with self.subTest(keys=len(want)):
                 tf.Walk.fresh(self)
@@ -2202,17 +2224,11 @@ class SecondLook(SetupBase):
                 self.lose()
                 self.set_distances(28020, want)
                 now = self.distances(28020)
-                self.assertTrue(self.verdict_part().startswith("set up ("), self.verdict_part())
-                for mode_off in (False, True):
-                    if mode_off:
-                        self.set_mode(0)
-                    msg = self.setup()
-                    self.ok(msg)
-                    self.assertEqual(self.distances(28020), now)
-                self.assertIn("Profile 3 keeps the changes made to it outside this tool", msg)
-                self.dev.files[28023] = self.orig[28023]          # and when the press does write the profile
+                self.assertTrue(self.verdict_part().startswith("needs gamepad.py setup again (profile 3 is missing part of "
+                                                               "its setup"), self.verdict_part())
                 self.ok(self.setup())
-                self.assertEqual(self.distances(28020), now)
+                self.assertEqual(self.distances(28020), {**now, **dict.fromkeys(self.ANALOG_3, gamepad.ANALOG_DISTANCE)})
+                self.assertTrue(self.verdict_part().startswith("set up ("), self.verdict_part())
                 self.ok(self.reset())
                 self.assertEqual(self.distances(28020), now)
 
@@ -2223,15 +2239,15 @@ class SecondLook(SetupBase):
         self.set_distances(28020, dict.fromkeys(self.ANALOG_3, 20))
         now = self.distances(28020)
         self.ok(self.setup())
-        self.assertEqual({self.distances(28020)[key] for key in self.ANALOG_3}, {2})
+        self.assertEqual({self.distances(28020)[key] for key in self.ANALOG_3}, {gamepad.ANALOG_DISTANCE})
         msg = self.reset()
         self.ok(msg)
         self.assertEqual(self.distances(28020), now)
         self.assertNotIn("light touch", msg.split("No copy of profile 4")[0])
         self.assertIn("light touch", msg)         # profile 4: what it was is not known
 
-    def test_m1_a_distance_newer_than_the_copy_as_found_is_kept(self):
-        """The copy as found is made once: what the user set after it is not in it, so the layout does not replace it."""
+    def test_m1_a_distance_newer_than_the_copy_as_found_on_a_key_made_analog_is_replaced(self):
+        """The copy as found is made once: what the user set after it is not in it, so reset returns the copy's."""
         old = layouts_v2(os.path.join(self.store, ".."))
         self.addCleanup(shutil.rmtree, old)
         with mock.patch.object(gamepad, "layouts_dir", lambda: old):
@@ -2244,7 +2260,9 @@ class SecondLook(SetupBase):
         real = gamepad.load_layout
         with mock.patch.object(gamepad, "load_layout", lambda path: list(new.items()) if "standard" in path else real(path)):
             self.ok(self.setup(3, 4))
-        self.assertEqual(self.distances(28020)[gamepad.KEYS["z"]], 12)
+        self.assertEqual(self.distances(28020)[gamepad.KEYS["z"]], gamepad.ANALOG_DISTANCE)
+        self.ok(self.reset())
+        self.assertEqual(self.distances(28020)[gamepad.KEYS["z"]], 20)
 
     def test_m1_an_assignment_newer_than_the_copy_as_found_is_not_replaced(self):
         self.ok(self.setup(3, 4))
@@ -2578,11 +2596,194 @@ class GameMode(SetupBase):
                     self.assert_back()
                     self.assertEqual(self.now(), (1, 1))
 
+    def test_a_setup_that_could_not_switch_them_off_is_not_finished(self):
+        """While they cannot be read, status asks for setup again and says why; once they can, what they are counts."""
+        why = ("needs gamepad.py setup again (the {} of the keyboard's own Game Mode (Fn+G) could not be switched off, so the "
+               "gamepad profiles may respond badly while it is on)")
+        self.fault(bp.C_GET)
+        self.ok(self.setup(3))
+        self.assertEqual(self.verdict_part(), why.format("press-depth (actuation) and Rapid Trigger settings"))
+        self.fault(bp.C_GET, props=(self.EC,))
+        self.assertIn("press-depth (actuation) setting on", self.verdict_part())      # it reads as on: said so
+        self.ok(self.setup(3))
+        self.assertEqual(self.verdict_part(), why.format("Rapid Trigger setting"))
+        self.dev.heal()
+        self.assertIn("Rapid Trigger setting on", self.verdict_part())
+        self.ok(self.setup(3))
+        self.assertEqual((self.now(), gamepad.read_run(self.store)), ((0, 0), None))
+        self.assert_set_up(3)
+
+    def test_a_setting_the_keyboard_does_not_have_leaves_the_setup_finished(self):
+        write = self.dev.write
+
+        def refused(p):
+            write(p)
+            if p[3] == bp.C_GET and p[4] | p[5] << 8 == self.EC:
+                r = bytearray(self.dev.out.pop())
+                r[4] = 5
+                self.dev.out.append(bytes(r))
+        self.dev.write = refused
+        self.ok(self.setup(3))
+        self.assertIsNone(gamepad.read_run(self.store))
+        self.assert_set_up(3)
+
     def test_a_damaged_record_is_no_value(self):
         for text in ("", "[]", '{"0x00fa": 7, "0x00ec": "1"}', '{"0x00fa": true}'):
             with open(os.path.join(self.store, "game-mode.json"), "w") as f:
                 f.write(text)
             self.assertEqual(gamepad.read_game(self.store), {}, text)
+
+
+class Unfinished(SetupBase):
+    """unfinished-run.json: written before the first thing setup or reset changes, the switch of gamepad mode included, and
+    gone only when all is done."""
+    BACK = "needs gamepad.py reset again (putting the keyboard back was interrupted; "
+
+    def killed_at_each_step(self, run):
+        """run, and what kill -9 at the start of each of its steps leaves, one after the other -> the step's text."""
+        shots, path = [], self.store + "-shot"
+
+        def progress(step, total, text):
+            shutil.copytree(self.store, f"{path}{step}")
+            shots.append((text, f"{path}{step}", dict(self.dev.files), dict(self.dev.props), self.pid))
+        run(progress)
+        for text, folder, files, props, pid in shots:
+            shutil.rmtree(self.store)
+            shutil.move(folder, self.store)
+            self.dev.files, self.dev.props, self.pid = files, props, pid
+            yield text
+
+    def test_a_reset_killed_at_any_step_asks_for_reset(self):
+        self.ok(self.setup())
+        steps = []
+        for text in self.killed_at_each_step(lambda pr: gamepad.reset_run(self.store, pr)):
+            with self.subTest(text):
+                steps.append(text)
+                self.assertTrue(self.verdict_part().startswith(self.BACK), self.verdict_part())
+        self.assertEqual(len(steps), 5)
+        self.assertTrue(steps[0].startswith("Switching gamepad mode off"))
+        self.assert_back()
+        self.assertIsNone(gamepad.read_run(self.store))
+
+    def test_a_reset_stopped_at_any_step_asks_for_reset(self):
+        for n in range(2, 5):                     # the cable pulled as step n starts, then plugged in again
+            with self.subTest(step=n):
+                self.ok(self.setup())
+
+                def pull(step, total, text):
+                    self.dev.dead = self.dev.dead or step == n
+                try:
+                    self.assertFalse(gamepad.reset_ok(gamepad.reset_run(self.store, pull)))
+                except (RuntimeError, gamepad.Refused):
+                    pass
+                self.dev.heal()
+                self.assertTrue(self.verdict_part().startswith(self.BACK), self.verdict_part())
+                self.assert_back()
+
+    def test_a_reset_that_found_a_profile_without_an_answer_asks_for_reset_after_the_replug(self):
+        self.ok(self.setup())
+        self.dev.fault(lambda c, f, s: c == bp.C_OPEN and f == 28050, "drop", None)
+        self.assertTrue(self.reset().startswith("FAIL Profile 2 could not be read, so no profile was put back; "))
+        self.assertIn("(profile 2 could not be read; unplug", self.verdict_part())
+        self.dev.heal()
+        self.assertTrue(self.verdict_part().startswith(self.BACK), self.verdict_part())
+        self.assert_back()
+
+    def test_a_reset_that_failed_before_any_write_with_the_mode_off_already_asks_for_reset(self):
+        def no_answer():
+            self.dev.fault(lambda c, f, s: c == bp.C_OPEN and f == 28050, "drop", None)
+            return contextlib.nullcontext()
+
+        def fails(error):
+            return lambda: mock.patch.object(gamepad, "put_back", side_effect=error)
+        for name, trouble in (("a profile gives no answer", no_answer), ("pulled", fails(RuntimeError("no answer"))),
+                              ("a file cannot be read", fails(gamepad.Refused("cannot read file 28023")))):
+            with self.subTest(name):
+                self.ok(self.setup())
+                self.assertTrue(gamepad.mode_switch(0, self.store))
+                self.assertIsNone(gamepad.read_run(self.store))
+                self.dev.written.clear()
+                with trouble():
+                    self.reset()
+                self.assertEqual(self.dev.written, [])
+                self.dev.heal()
+                self.assertTrue(self.verdict_part().startswith(self.BACK), self.verdict_part())
+                self.assert_back()
+                self.assertIsNone(gamepad.read_run(self.store))
+
+    def test_a_setup_killed_at_any_step_is_finished_by_setup(self):
+        self.ok(self.setup())
+        for text in self.killed_at_each_step(lambda pr: gamepad.setup_run({"standard": 1, "racing": 2}, self.store, pr)):
+            with self.subTest(text):
+                self.assertNotIn("reset again", self.verdict_part())
+                changed = self.pid == gamepad.PID_NORMAL
+                self.assertEqual(gamepad.read_run(self.store), "setup" if changed else None)
+                self.ok(self.setup(1, 2))
+                self.assertIsNone(gamepad.read_run(self.store))
+                self.assert_set_up(1, 2)
+
+    def test_a_run_that_changed_nothing_leaves_the_record_as_it_was(self):
+        holders = lambda: mock.patch.object(gamepad.osplat, "vendor_holders", lambda: ["brave (pid 7)"])
+        stuck = mock.patch.object(gamepad, "set_mode", lambda v, store=None: False)
+        self.ok(self.setup(3))
+        for before in (None, "reset"):
+            if before:
+                gamepad.write_run(self.store, before)
+            for name, how, run in (("refused", holders(), lambda: self.setup(2)), ("refused", holders(), self.reset),
+                                   ("switched off and on again", Review3.late_holder(self), lambda: self.setup(2)),
+                                   ("not switched", stuck, lambda: self.setup(2))):
+                with self.subTest(name, before=before), how:
+                    self.assertRegex(run(), "^(RAISED|FAIL) ")
+                    self.assertEqual((gamepad.read_run(self.store), self.pid), (before, gamepad.PID_PAD))
+
+    def test_a_setup_whose_mode_does_not_come_on_stays_recorded(self):
+        with mock.patch.object(gamepad, "set_mode", lambda v, store=None: False):
+            self.assertTrue(self.setup().startswith("FAIL "))
+        self.assertEqual(gamepad.read_run(self.store), "setup")
+        self.assertEqual(self.verdict_part(), "needs gamepad.py setup again (gamepad mode is off)")
+        self.ok(self.setup())
+        self.assertIsNone(gamepad.read_run(self.store))
+
+    def test_a_keyboard_and_store_of_an_earlier_version_still_read_as_set_up(self):
+        """What 0.3.1 leaves after a setup: backups and game-mode.json, no record of a run."""
+        self.dev.props.update({p: 1 for p in gamepad.GAME_PROPS})
+        self.ok(self.setup())
+        self.assertEqual({re.sub(r"backup-.*", "backup", n) for n in os.listdir(self.store)}, {"backup", "game-mode.json"})
+        self.dev.written.clear()
+        self.cycles.clear()
+        self.assert_set_up(3, 4)
+        self.assertEqual((self.dev.written, self.cycles), ([], []))
+
+    def test_one_sentence_for_profiles_with_the_same_trouble(self):
+        self.ok(self.setup())
+        read = gamepad.pad_preflight
+
+        def pulled(k, *a, **kw):
+            self.dev.dead = True
+            return read(k, *a, **kw)
+        self.reset()
+        with mock.patch.object(gamepad, "pad_preflight", pulled):
+            msg = self.setup()
+        self.dev.heal()
+        self.assertTrue(msg.startswith("FAIL Profiles 3 and 4 could not get Standard and Racing: their settings could not be "
+                                       "read; run the same command again, and if that does not help, unplug and replug the "
+                                       "keyboard first. "), msg)
+        self.assertEqual(gamepad.by_trouble([(1, "since"), (2, "damaged:plain"), (3, "since"), (4, "damaged:plain")]),
+                         [([1, 3], "since"), ([2], "damaged:plain"), ([4], "damaged:plain")])
+        for code in gamepad.LEFT:
+            for ps in ([3],) if code == "damaged" else ([3], [3, 4]):
+                text = gamepad.left_sentence(ps, code, "press again")
+                self.assertNotRegex(text, r"[{}]")
+                self.assertNotRegex(text, r"\bit\b|\bits\b" if len(ps) > 1 else r"\bthey\b|\btheir\b|\bthem\b")
+
+    def test_a_reset_that_could_not_read_a_profile_in_time_is_not_finished(self):
+        self.ok(self.setup())
+        with mock.patch.object(gamepad, "put_back", side_effect=gamepad.Refused("cannot read file 28023")):
+            msg = self.reset()
+        self.assertIn(" Profiles 3 and 4 were left as they are: their settings could not be read; run gamepad.py reset again, "
+                      "and if that does not help, unplug and replug the keyboard first.", msg)
+        self.assertTrue(self.verdict_part().startswith(self.BACK), self.verdict_part())
+        self.assert_back()
 
 
 class SetupWalk(SetupBase):
@@ -2620,7 +2821,11 @@ class SetupWalk(SetupBase):
         self.walk(self.earlier, self.setup, self.back)            # typing on 1, 2, 5; the layouts' loose keys on
 
     def test_reset(self):
-        self.walk(lambda: self.ok(self.setup(), "setup"), self.reset, lambda: None)
+        def before():
+            self.ok(self.setup(5, 3), "setup")
+            gamepad.clear_dest(self.store)        # as a store of which only the keyboard tells where the layouts are
+        self.walk(before, self.reset, lambda: self.assertEqual(gamepad.read_before(self.store),
+                                                               {"standard": 5, "racing": 3}))
 
     # ---- the write paths without a backup from before (a copy as found, an earlier review)
     def walk_found(self, before, command, undo, pfid, check=None):
@@ -2990,6 +3195,7 @@ class Later:
     """Changes made in other software after a setup, for ReviewLayouts4 and its walk (a mixin of SetupBase)."""
     Z, V, W = ReviewLayouts.Z, ReviewLayouts.V, gamepad.KEYS["w"]
     proposal, dist, set_dist = ReviewLayouts.proposal, ReviewLayouts.dist, ReviewLayouts.set_dist
+    analog = ReviewLayouts.analog
 
     def v1(self):
         """Set up with the first two-layout version: Standard on 3, Racing on 4."""
@@ -3061,8 +3267,9 @@ class ReviewLayouts4(Later, SetupBase):
         self.assertEqual(self.changed(), [28025])
         self.assertEqual(self.dist(28025, self.Z), 10)
 
-    def test_m1_upgrade_keeps_a_later_distance_of_a_stick_key(self):
-        for keys in ([self.W], sorted(bp.actuation_entries(self.orig[28025]))):      # one key; every key of the profile
+    def test_m1_an_upgrade_sets_every_stick_key_and_keeps_the_other_distances(self):
+        every = sorted(bp.actuation_entries(self.orig[28025]))
+        for keys in ([self.W], every):            # one stick key at 1.0 mm; every key of the profile
             with self.subTest(keys=len(keys)):
                 self.anew()
                 self.v1()
@@ -3070,11 +3277,13 @@ class ReviewLayouts4(Later, SetupBase):
                     self.set_dist(28025, key, 10)
                 msg = self.setup()
                 self.ok(msg)
-                self.assertIn(self.SAID3, msg)
-                self.assertEqual({self.dist(28025, key) for key in keys}, {10})
-                self.settled(self.KEEPS3)
+                (self.assertIn if keys == every else self.assertNotIn)(self.SAID3, msg)
+                sticks = self.analog(28025)
+                self.assertEqual(set(sticks.values()), {gamepad.ANALOG_DISTANCE})
+                self.assertEqual({self.dist(28025, key) for key in every if key not in sticks}, {10 if keys == every else 20})
+                self.settled(self.KEEPS3 if keys == every else "")
                 self.ok(self.reset())
-                self.assertEqual({self.dist(28025, key) for key in keys}, {10})
+                self.assertEqual({self.dist(28025, key) for key in every}, {10 if keys == every else 20})
 
     def test_m1_upgrade_keeps_a_later_assignment(self):
         self.v1()
@@ -3087,7 +3296,8 @@ class ReviewLayouts4(Later, SetupBase):
         acts = self.acts(28020)
         self.assertEqual(acts[self.V], [(0, 28060, bp.OPT_PRESS_RELEASE, 0)])
         self.assertEqual([n for n in ("lshift", "e", "lctrl") if K[n] in acts], [])
-        self.assertEqual([self.dist(28025, K[n]) for n in ("lshift", "capslock")], [20, 2])
+        self.assertEqual([self.dist(28025, K[n]) for n in ("lshift", "capslock")],
+                         [20, gamepad.ANALOG_DISTANCE])
         self.assertEqual([self.dev.files[28023][2 + K[n]] & 1 for n in ("lshift", "e", "lctrl", "capslock")], [0] * 4)
         self.assertEqual(self.unnamed(), [])
         self.settled(self.KEEPS3)
@@ -3140,12 +3350,14 @@ class ReviewLayouts4(Later, SetupBase):
         self.v1()
         self.own(28020, self.V)
         self.set_dist(28025, self.W, 10)
+        self.set_dist(28025, self.Z, 10)
         self.dev.fault(lambda c, f, s: c == bp.C_WBEGIN and f == 28023)
         self.assertIn("stopped half-way", self.setup())
         self.dev.heal()
         self.assertIn("a change to the keyboard was interrupted", self.verdict_part())
         self.ok(self.setup())
-        self.assertEqual((self.dist(28025, self.W), self.dist(28025, gamepad.KEYS["lshift"])), (10, 20))
+        self.assertEqual([self.dist(28025, key) for key in (self.W, self.Z, gamepad.KEYS["lshift"])],
+                         [gamepad.ANALOG_DISTANCE, 10, 20])
         self.assertIn(self.V, self.acts(28020))
         self.settled(self.KEEPS3)
 
@@ -3153,13 +3365,13 @@ class ReviewLayouts4(Later, SetupBase):
     def test_m2_own_assignment_and_actuation_then_the_mode_off_one_press_switches_it_on(self):
         self.ok(self.setup())
         self.own(28020, self.V)
-        self.set_dist(28025, self.W, 10)
+        self.set_dist(28025, self.Z, 10)
         self.settled(self.KEEPS3)
         self.set_mode(0)
         self.assertTrue(self.verdict_part().startswith("needs gamepad.py setup again (gamepad mode is off"),
                         self.verdict_part())
         self.ok(self.setup())
-        self.assertEqual((self.pid, self.dist(28025, self.W)), (gamepad.PID_PAD, 10))
+        self.assertEqual((self.pid, self.dist(28025, self.Z)), (gamepad.PID_PAD, 10))
         self.settled(self.KEEPS3)
 
     def test_m2_own_assignment_and_a_rewritten_key_mapping_are_repaired_by_the_press(self):
@@ -3203,12 +3415,26 @@ class ReviewLayouts4(Later, SetupBase):
                         self.ok(self.setup(5, 4))  # and that choice works
 
     # ---- L1: set up = a press writes nothing
-    def test_l1_a_later_distance_of_a_layout_key_is_kept(self):
-        self.ok(self.setup())
-        self.set_dist(28035, self.W, 20)          # Racing's throttle, back at the factory 2.0 mm
-        msg = self.settled("; profile 4 keeps the changes made to it outside this tool")
-        self.assertIn("Profile 4 keeps the changes made to it outside this tool since this tool changed it.", msg)
-        self.assertEqual(self.dist(28035, self.W), 20)
+    def test_l1_a_later_distance_of_a_stick_key_asks_for_the_button_and_is_set_again(self):
+        """The user's rule of 2026-12-27; on that ground alone no layout moves, nothing is refused and nothing is said
+        to be kept."""
+        for d in (20, 10):                        # Racing's throttle, at the factory 2.0 mm or at the user's 1.0 mm
+            with self.subTest(d):
+                self.anew()
+                self.ok(self.setup())
+                good = dict(self.dev.files)
+                self.set_dist(28035, self.W, d)
+                pr = self.proposal()
+                self.assertEqual((pr["standard"], pr["racing"], pr["since"], pr["custom"][4]), (3, 4, [], []))
+                self.assertEqual(self.verdict_part(), "needs gamepad.py setup again (profile 4 is missing part of its setup)")
+                msg = self.setup()
+                self.ok(msg)
+                self.assertNotIn("outside this tool", msg)
+                self.assertEqual(self.dev.files[28035], good[28035])
+                self.settled()
+                self.set_dist(28035, self.W, d)
+                self.ok(self.reset())             # without that press: the user's distance stays
+                self.assertEqual(self.dist(28035, self.W), d)
 
     def test_l1_what_a_press_would_write_is_said_first(self):
         def factory():                            # every distance of profile 3 back at its original
@@ -3238,6 +3464,255 @@ class ReviewLayouts4(Later, SetupBase):
         self.settled()
 
 
+FULL = os.path.join(gamepad.ROOT, "agent", "research", "full-backup-2026-12-27")
+
+
+class PutBackDistances(Later, SetupBase):
+    """Step 6 of the desktop window's task: other press distances set in Web Hub after a setup, then setup and reset."""
+    SET_UP, settled = ReviewLayouts3.SET_UP, ReviewLayouts4.settled
+    NEAR = gamepad.ANALOG_DISTANCE
+
+    def web_hub(self, fid, d, but=None):
+        """Web Hub writes a primary actuation file with 62 keys, not the 68 of the keyboard's own: every key at d."""
+        a = self.dev.files[fid]
+        keys = [a[i - 2:i] for i in list(bp.actuation_entries(a).values())[:62]]
+        self.dev.files[fid] = a[:2] + bytes([62]) + b"".join(e + bytes([(but or {}).get(e[0], d)]) for e in keys)
+
+    def all_at(self, fid):
+        a = self.dev.files[fid]
+        return {a[i] for i in bp.actuation_entries(a).values()}
+
+    def test_a_file_of_62_keys_is_put_back(self):
+        self.ok(self.setup())
+        sticks = self.analog(28025)
+        self.assertTrue(set(sticks) < set(list(bp.actuation_entries(self.orig[28025]))[:62]))
+        self.web_hub(28025, 10, sticks)                    # every key but the sticks'
+        self.web_hub(28035, 20, {**sticks, self.Z: 10})    # only key z
+        msg = self.reset()
+        self.ok(msg)
+        self.assertEqual(self.kinds(), ["plain"] * 5)
+        self.assertEqual((self.all_at(28025), len(self.dev.files[28025])), ({10}, 3 + 3 * 62))
+        self.assertEqual((self.dist(28035, self.Z), set(self.analog(28035).values())), (10, {20}))
+        self.assertEqual(self.changed(), [28025, 28035])
+
+    def test_which_distance_a_stick_key_gets(self):
+        """The one all others have, only when the user gave them that one since; a stick key elsewhere stays."""
+        own = bytearray(self.dev.files[28025])             # before the first setup: w at 0.5 mm, z at 1.0 mm
+        pos = bp.actuation_entries(own)
+        own[pos[self.W]], own[pos[self.Z]] = 5, 10
+        self.orig[28025] = self.dev.files[28025] = bytes(own)
+        for name, d, but, want in (("all others at a new one", 12, {}, 12), ("they are not one", 12, {self.V: 13}, 5),
+                                   ("one of them had it before", 10, {}, 5), ("a stick key elsewhere", 12, {self.W: 7}, 7)):
+            with self.subTest(name):
+                self.anew()
+                self.ok(self.setup(3, 4))
+                self.web_hub(28025, d, {**self.analog(28025), **but})
+                self.ok(self.reset())
+                self.assertEqual(self.dist(28025, self.W), want)
+
+    def users(self):
+        """Set up, then the four actuation files of the user's keyboard as Web Hub and a press on it left them."""
+        if not os.path.isdir(FULL):
+            self.skipTest("needs the developer's full keyboard backup (not in the public tree)")
+        self.ok(self.setup())
+        for fid in (28025, 28027, 28035, 28037):
+            with open(os.path.join(FULL, f"{fid}.bin"), "rb") as f:
+                self.dev.files[fid] = f.read()
+
+    def test_the_users_own_files(self):
+        self.users()
+        sticks, before = set(self.analog(28025)), dict(self.dev.files)
+        self.assertGreater(len(set(self.analog(28025).values())), 1)
+        self.assertEqual(self.verdict_part(), "needs gamepad.py setup again (profiles 3 and 4 are missing part of their "
+                                              "setup; profiles 3 and 4 keep the changes made to them outside this tool)")
+        self.ok(self.setup())
+        for fid in (28025, 28035):
+            self.assertEqual(self.dev.files[fid], bp.actuation_file(before[fid], sticks, self.NEAR)[0])
+            self.assertEqual(set(self.analog(fid).values()), {self.NEAR})
+        self.assertEqual([x for x in (28027, 28037) if self.dev.files[x] != before[x]], [])
+        self.settled("; profiles 3 and 4 keep the changes made to them outside this tool")
+        for _ in range(2):                                 # and the whole way once more
+            self.ok(self.reset())
+            self.assertEqual(self.kinds(), ["plain"] * 5)
+            for pfid in PROFILE_FIDS[2:4]:
+                self.assertEqual(sends(self.dev.files, pfid, 0), sends(self.orig, pfid, 0))
+            self.assertEqual((self.all_at(28025), self.all_at(28035)), ({10}, {10}))
+            pr = self.proposal()
+            self.assertEqual((pr["standard"], pr["racing"], pr["source"]), (3, 4, "proposal"))
+            self.ok(self.setup())
+            self.assertFalse(os.path.exists(os.path.join(self.store, gamepad.BEFORE_FILE)))
+            self.assertEqual((set(self.analog(28025).values()), set(self.analog(28035).values())), ({self.NEAR},) * 2)
+            self.settled()                                 # (their distances are the original of this setup)
+
+    def test_the_users_own_files_put_back_without_a_setup_before(self):
+        self.users()
+        self.ok(self.reset())
+        self.assertEqual((self.all_at(28025), self.all_at(28035)), ({10}, {10}))
+        self.assertEqual((self.proposal()["standard"], self.proposal()["racing"]), (3, 4))
+
+    # ---- a put-back that is cut off (review 6, M1)
+    def left(self):
+        """What the keyboard holds: every file but this tool's; of a profile file not the cookie (the time) and the map's id
+        (this tool takes a free one), but the map itself with the bytes of the files it names. Not a map of the user's that no profile names now."""
+        f = self.dev.files
+        idle = {bp.field(self.orig[p], bp.AMAP_OFS) for p in PROFILE_FIDS} - {bp.field(f[p], bp.AMAP_OFS) for p in PROFILE_FIDS}
+        self.assertEqual(self.unnamed(), [])
+        out = {x: d[:2] + d[8:] if x in PROFILE_FIDS else d for x, d in f.items() if not bp.owned(x) and x not in idle}
+        for p in PROFILE_FIDS:
+            amap = bp.field(f[p], bp.AMAP_OFS)
+            out[p, "map"] = sorted((key, [(a[0], f[a[1]], *a[2:]) for a in acts])
+                                   for key, acts in (bp.parse_assignment_map(f[amap]) if amap else []))
+        return out
+
+    def cut_put_back(self, before, stride=1, places=()):
+        """before(), then reset cut at each write step; the next reset, or setup, ends where the uninterrupted one does.
+        places: setup's own choice (a reset that was cut off still has the recorded one, a finished one has not)."""
+        def then_setup():
+            return self.setup(*places)
+        for second in (self.reset, then_setup):
+            self.anew()
+            before()
+            self.dev.steps = 0
+            self.ok(self.reset())
+            total = self.dev.steps
+            if second is not self.reset:
+                self.ok(second())
+            want = self.left()
+            for n in range(1, total + 1, stride):
+                with self.subTest(second=second.__name__, step=n, of=total):
+                    self.anew()
+                    before()
+                    self.dev.steps = 0
+                    self.dev.fault(tf.at_step(n))
+                    self.reset()
+                    self.dev.heal()
+                    self.ok(second())
+                    now = self.left()
+                    self.assertEqual([x for x in {*now, *want} if now.get(x) != want.get(x)], [])
+                    self.assertEqual(gamepad.read_markers(self.store), {})
+
+    STEPS = 1 if os.environ.get("CLIPPER_FULL_WALK") == "1" else 5
+
+    def test_a_put_back_cut_off_at_any_write_keeps_the_distances(self):
+        def before():
+            self.ok(self.setup())
+            for fid in (28025, 28035):
+                self.web_hub(fid, 10, self.analog(fid))
+        self.cut_put_back(before, self.STEPS)
+
+    def test_a_put_back_cut_off_at_any_write_keeps_assignments_and_switched_off_keys(self):
+        """Profile 2 has a map of the user's own: a later assignment and a key switched off there are kept."""
+        def before():
+            self.ok(self.setup(2, 3))
+            self.own(28010, self.V)
+            self.web_hub(28015, 10, self.analog(28015))
+            km = bytearray(self.dev.files[28013])
+            km[2 + self.V] &= ~1                           # as Web Hub does for a key with an assignment
+            self.dev.files[28013] = bytes(km)
+        self.cut_put_back(before, self.STEPS, (2, 3))
+
+    def test_a_put_back_without_a_backup_cut_off_at_any_write_keeps_the_distances(self):
+        def before():
+            self.ok(self.setup())
+            for d in gamepad.find_backups(self.store, 28020):
+                shutil.rmtree(d)
+            with gamepad.Session() as k:                   # the copy as found, older than what Web Hub writes next
+                gamepad.take_found(k, gamepad.profile_ctx(k, 3), self.store, "reset")
+            self.web_hub(28025, 10, self.analog(28025))
+        self.cut_put_back(before, self.STEPS, (3, 4))
+
+    def test_a_marker_of_an_earlier_version_is_finished_from_its_backup(self):
+        for kept in (None, [], {"28025": 5}, {"x": "00"}):
+            with self.subTest(kept):
+                self.anew()
+                self.ok(self.setup())
+                self.dev.fault(lambda c, f, s: c == bp.C_WBEGIN and f == 28023)
+                self.assertIn("stopped half-way", self.reset())
+                self.dev.heal()
+                path = gamepad.marker_path(self.store, 28020)
+                with open(path) as f:
+                    m = json.load(f)
+                m.pop("kept")
+                with open(path, "w") as f:
+                    json.dump(m if kept is None else {**m, "kept": kept}, f)
+                self.ok(self.reset())
+                self.assertEqual(self.changed(), [])
+
+    def test_a_distance_on_a_key_only_the_earlier_layout_made_analog_is_kept(self):
+        """Review 6, L1: the original has an action on e, so the first version's layout is put back before the new one."""
+        self.dev.files.update({28060: bp.remap_file(bp.R_KEYBOARD, 0x29), 28061: bp.assignment_map([(gamepad.KEYS["e"], 28060)])})
+        self.dev.files[28020] = bp.profile_file(self.dev.files[28020], 28061)
+        self.orig = dict(self.dev.files)
+        self.v1()
+        self.set_dist(28025, gamepad.KEYS["lshift"], 10)
+        msg = self.setup(3, 4)
+        self.ok(msg)
+        self.assertIn("Profile 3 keeps the changes made to it outside this tool", msg)
+        self.assertEqual(self.dist(28025, gamepad.KEYS["lshift"]), 10)
+        self.assertEqual(set(self.analog(28025).values()), {self.NEAR})
+
+    # ---- where the layouts were before a reset
+    def places(self):
+        pr = self.proposal()
+        return pr["standard"], pr["racing"], pr["source"]
+
+    def test_a_setup_after_a_reset_goes_where_the_layouts_were(self):
+        self.ok(self.setup(4, 3))
+        self.ok(self.reset())
+        self.assertEqual(self.places(), (4, 3, "proposal"))
+        self.ok(self.reset())                              # nothing to put back: the record stays
+        self.assertEqual(self.places(), (4, 3, "proposal"))
+        self.set_dist(28035, self.Z, 10)                   # own distances: still
+        self.assertEqual(self.places(), (4, 3, "proposal"))
+        km = bytearray(self.dev.files[28033])
+        km[2 + self.Z] &= ~1                               # a key switched off: own key settings, the present rule
+        self.dev.files[28033] = bytes(km)
+        self.assertEqual(self.places(), (3, None, "proposal"))
+        self.dev.files[28033] = self.orig[28033]
+        self.ok(self.setup())
+        self.assert_set_up(4, 3)
+        self.assertEqual(gamepad.read_before(self.store), {})
+
+    def test_a_reset_cut_off_after_one_profile_keeps_both_places(self):
+        for finish in (self.reset, None):
+            with self.subTest(finish=bool(finish)):
+                self.anew()
+                self.ok(self.setup(4, 3))
+                os.remove(os.path.join(self.store, gamepad.DEST_FILE))
+                self.dev.fault(lambda c, f, s: c == bp.C_WBEGIN and f == 28030)      # 3 is back, 4 is not
+                self.assertIn("stopped half-way", self.reset())
+                self.dev.heal()
+                self.assertEqual(self.kinds()[2], "plain")
+                if finish:
+                    self.ok(finish())
+                self.assertEqual(self.places(), (4, 3, "proposal"))
+                self.ok(self.setup())
+                self.assert_set_up(4, 3)
+
+    def test_a_setup_cut_off_after_a_reset_keeps_both_places(self):
+        self.ok(self.setup(4, 3))
+        self.ok(self.reset())
+        self.dev.fault(lambda c, f, s: c == bp.C_WBEGIN and f == 28030)
+        self.assertIn("stopped half-way", self.setup())
+        self.dev.heal()
+        self.assertEqual(self.places(), (4, 3, "proposal"))
+
+    def test_a_new_choice_or_an_unusable_record_takes_the_records_place(self):
+        path = os.path.join(self.store, gamepad.BEFORE_FILE)
+        for raw in ("{", "[3, 4]", '{"standard": 4, "racing": 4}', '{"standard": true}', '{"other": 4}',
+                    '{"standard": 9, "racing": 0}', '{"standard": 1}'):
+            with open(path, "w") as f:
+                f.write(raw)
+            self.assertEqual(self.places(), (3, 4, "proposal"), raw)
+        with open(path, "w") as f:
+            f.write('{"standard": 4, "racing": 3}')
+        self.dev.fault(lambda c, f, s: c == bp.C_WBEGIN and f == 28040)
+        self.assertIn("stopped half-way", self.setup(5, None))
+        self.dev.heal()
+        self.assertEqual(gamepad.read_before(self.store), {})
+        self.assertEqual(self.places(), (5, None, "choice"))
+
+
 class UpgradeWalk(Later, SetupWalk):
     """SetupWalk.walk over the upgrade of a profile that keeps the user's later changes (its layout is written over in
     place): interrupted at any step, the next press finishes it with the changes kept."""
@@ -3251,11 +3726,13 @@ class UpgradeWalk(Later, SetupWalk):
             self.v1()
             self.own(28020, self.V)
             self.set_dist(28025, self.W, 10)
+            self.set_dist(28025, self.Z, 10)
 
         def undo():                               # what the finished run left; then the dump for the walk's checks
             self.assertEqual(self.acts(28020)[self.V], [(0, 28060, bp.OPT_PRESS_RELEASE, 0)])
-            self.assertEqual([self.dist(28025, k) for k in (self.W, gamepad.KEYS["lshift"], gamepad.KEYS["capslock"])],
-                             [10, 20, 2])
+            self.assertEqual([self.dist(28025, k) for k in (self.W, self.Z, gamepad.KEYS["lshift"],
+                                                            gamepad.KEYS["capslock"])],
+                             [gamepad.ANALOG_DISTANCE, 10, 20, gamepad.ANALOG_DISTANCE])
             self.assertEqual(self.unnamed(), [])
             self.assertIn("setup: set up (Standard on profile 3 (Fn+E) and Racing on profile 4 (Fn+R)", self.verdict())
             self.dev.files.clear()

@@ -26,7 +26,7 @@ A layout is a JSON object that maps keyboard keys to gamepad controls:
   On the two layout profiles, `setup` switches such keys off (see docs/decisions.md).
 - Actuation: keys mapped to analog controls (`lt`, `rt`, `ls_*`, `rs_*`) get an actuation point of 0.2 mm
   when the layout is applied, because the analog value starts at the actuation point; `restore` puts the
-  file back. A distance you set for such a key later, in other software, is kept by `setup`.
+  file back. `setup` sets it again whatever distance other software gave such a key since.
 - For developers: a change of `standard.json` or `racing.json` needs a matching entry in `EARLIER` in `gamepad.py`, so
   that a keyboard already set up gets the change on the same profiles.
 - `python3 gamepad.py keys` prints both lists. Unknown names are refused.
